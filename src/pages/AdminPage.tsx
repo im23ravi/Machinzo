@@ -123,9 +123,13 @@ export function AdminPage({ onOpenDoc, onRefreshStorefront, onSignInGoogle }: Ad
   // Bulk CSV State
   const [csvText, setCsvText] = useState('sku,model,name,categorySlug,brandSlug,mrp,sellingPrice,purchasePrice,gstRate,hsnCode,stock,capacity,motorPower\nMCZ-PT-9901,M99,Machinzo 125mm Cordless Grinder,power-tools,machinzo-pro,9500,7490,5600,18,84672900,22,125mm,18V Brushless');
 
-  // Category & Brand creation
+  // Category & Brand creation / editing
   const [newCatName, setNewCatName] = useState('');
   const [newBrandName, setNewBrandName] = useState('');
+  const [newBrandCountry, setNewBrandCountry] = useState('India');
+  const [editingCategory, setEditingCategory] = useState<Category | null>(null);
+  const [newSubcatName, setNewSubcatName] = useState('');
+  const [editingBrand, setEditingBrand] = useState<Brand | null>(null);
 
   // Inventory adjustment
   const [adjProdId, setAdjProdId] = useState<number>(1);
@@ -643,65 +647,483 @@ export function AdminPage({ onOpenDoc, onRefreshStorefront, onSignInGoogle }: Ad
           )}
 
           {data && section === 'categories' && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <div className="rounded-xl border border-neutral-200 bg-white p-6 space-y-4 text-xs">
-                <h3 className="text-base font-extrabold text-[#101419]">Manage Categories</h3>
-                <div className="flex gap-2">
-                  <input value={newCatName} onChange={(e) => setNewCatName(e.target.value)} placeholder="New Category Name" className="flex-1 rounded-lg border border-neutral-300 px-3 py-2" />
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      if (!newCatName.trim()) return;
-                      await authFetch('/api/admin/categories', { method: 'POST', body: JSON.stringify({ name: newCatName }) });
-                      setNewCatName('');
-                      notify('Category added.');
-                      loadDashboard();
-                      onRefreshStorefront();
-                    }}
-                    className="rounded-lg bg-[#FFC107] px-4 py-2 font-extrabold text-[#101419] cursor-pointer"
-                  >
-                    Add
-                  </button>
-                </div>
-                <div className="divide-y divide-neutral-200">
-                  {data.categories.map((c) => (
-                    <div key={c.id} className="py-2.5 flex justify-between items-center">
-                      <div>
-                        <div className="font-bold text-[#101419]">{c.name}</div>
-                        <div className="text-neutral-500">{c.subcategories.length} subcategories</div>
-                      </div>
-                      <span className="font-mono text-neutral-500">{c.slug}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
+            <div className="space-y-6">
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                {/* Manage Categories */}
+                <div className="rounded-xl border border-neutral-200 bg-white p-6 space-y-4 text-xs">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-base font-extrabold text-[#101419]">Manage Categories &amp; Subcategories</h3>
+                    <span className="text-[11px] text-neutral-500">{data.categories.length} categories</span>
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      value={newCatName}
+                      onChange={(e) => setNewCatName(e.target.value)}
+                      placeholder="New Category Name"
+                      className="flex-1 rounded-lg border border-neutral-300 px-3 py-2"
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!newCatName.trim()) return;
+                        const res = await authFetch('/api/admin/categories', {
+                          method: 'POST',
+                          body: JSON.stringify({ name: newCatName }),
+                        });
+                        if (res.ok) {
+                          setNewCatName('');
+                          notify('Category added.');
+                          loadDashboard();
+                          onRefreshStorefront();
+                        } else {
+                          const err = await res.json();
+                          notify(err.error || 'Could not add category.');
+                        }
+                      }}
+                      className="rounded-lg bg-[#FFC107] px-4 py-2 font-extrabold text-[#101419] cursor-pointer"
+                    >
+                      Add
+                    </button>
+                  </div>
 
-              <div className="rounded-xl border border-neutral-200 bg-white p-6 space-y-4 text-xs">
-                <h3 className="text-base font-extrabold text-[#101419]">Manage Brands</h3>
-                <div className="flex gap-2">
-                  <input value={newBrandName} onChange={(e) => setNewBrandName(e.target.value)} placeholder="New Brand Name" className="flex-1 rounded-lg border border-neutral-300 px-3 py-2" />
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      if (!newBrandName.trim()) return;
-                      await authFetch('/api/admin/brands', { method: 'POST', body: JSON.stringify({ name: newBrandName }) });
-                      setNewBrandName('');
-                      notify('Brand added.');
-                      loadDashboard();
-                      onRefreshStorefront();
-                    }}
-                    className="rounded-lg bg-[#FFC107] px-4 py-2 font-extrabold text-[#101419] cursor-pointer"
-                  >
-                    Add
-                  </button>
-                </div>
-                <div className="divide-y divide-neutral-200">
-                  {data.brands.map((b) => (
-                    <div key={b.id} className="py-2.5 flex justify-between items-center">
-                      <span className="font-bold text-[#101419]">{b.name}</span>
-                      <span className="text-neutral-500">{b.country}</span>
+                  {/* Category Edit Drawer/Card */}
+                  {editingCategory && (
+                    <div className="rounded-xl border-2 border-[#FFC107] bg-[#FFFBEB] p-4 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-sm font-extrabold text-[#101419]">
+                          Editing Category: {editingCategory.name}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setEditingCategory(null)}
+                          className="text-xs font-bold text-neutral-600 hover:text-[#101419] cursor-pointer"
+                        >
+                          Close
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="font-bold text-neutral-700">Category Name</label>
+                          <input
+                            value={editingCategory.name}
+                            onChange={(e) => setEditingCategory({ ...editingCategory, name: e.target.value })}
+                            className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2"
+                          />
+                        </div>
+                        <div>
+                          <label className="font-bold text-neutral-700">URL Slug</label>
+                          <input
+                            value={editingCategory.slug}
+                            onChange={(e) => setEditingCategory({ ...editingCategory, slug: e.target.value })}
+                            className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="font-bold text-neutral-700">Banner Title</label>
+                          <input
+                            value={editingCategory.bannerTitle}
+                            onChange={(e) => setEditingCategory({ ...editingCategory, bannerTitle: e.target.value })}
+                            className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2"
+                          />
+                        </div>
+                        <div>
+                          <label className="font-bold text-neutral-700">Sort Order</label>
+                          <input
+                            type="number"
+                            value={editingCategory.sortOrder}
+                            onChange={(e) =>
+                              setEditingCategory({ ...editingCategory, sortOrder: Number(e.target.value) })
+                            }
+                            className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 font-mono"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="font-bold text-neutral-700">Banner Subtitle</label>
+                          <input
+                            value={editingCategory.bannerSubtitle}
+                            onChange={(e) => setEditingCategory({ ...editingCategory, bannerSubtitle: e.target.value })}
+                            className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="font-bold text-neutral-700">Image URL</label>
+                          <input
+                            value={editingCategory.imageUrl}
+                            onChange={(e) => setEditingCategory({ ...editingCategory, imageUrl: e.target.value })}
+                            className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 font-mono"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="font-bold text-neutral-700">Description</label>
+                          <textarea
+                            rows={2}
+                            value={editingCategory.description}
+                            onChange={(e) => setEditingCategory({ ...editingCategory, description: e.target.value })}
+                            className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Subcategories Editor */}
+                      <div className="space-y-2 border-t border-amber-200 pt-3">
+                        <div className="font-bold text-[#101419]">
+                          Subcategories ({editingCategory.subcategories.length})
+                        </div>
+                        <div className="flex gap-2">
+                          <input
+                            value={newSubcatName}
+                            onChange={(e) => setNewSubcatName(e.target.value)}
+                            placeholder="Add Subcategory Name..."
+                            className="flex-1 rounded-lg border border-neutral-300 bg-white px-3 py-1.5"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!newSubcatName.trim()) return;
+                              const slug = newSubcatName
+                                .trim()
+                                .toLowerCase()
+                                .replace(/[^a-z0-9]+/g, '-')
+                                .replace(/(^-|-$)/g, '');
+                              setEditingCategory({
+                                ...editingCategory,
+                                subcategories: [...editingCategory.subcategories, { name: newSubcatName.trim(), slug }],
+                              });
+                              setNewSubcatName('');
+                            }}
+                            className="rounded-lg bg-[#101419] px-3 py-1.5 font-bold text-[#FFC107] cursor-pointer"
+                          >
+                            + Add
+                          </button>
+                        </div>
+                        <div className="max-h-44 overflow-y-auto space-y-1.5">
+                          {editingCategory.subcategories.map((sub, idx) => (
+                            <div key={`${sub.slug}-${idx}`} className="flex items-center gap-2">
+                              <input
+                                value={sub.name}
+                                onChange={(e) => {
+                                  const next = [...editingCategory.subcategories];
+                                  next[idx] = { ...sub, name: e.target.value };
+                                  setEditingCategory({ ...editingCategory, subcategories: next });
+                                }}
+                                className="flex-1 rounded border border-neutral-300 bg-white px-2 py-1"
+                              />
+                              <input
+                                value={sub.slug}
+                                onChange={(e) => {
+                                  const next = [...editingCategory.subcategories];
+                                  next[idx] = { ...sub, slug: e.target.value };
+                                  setEditingCategory({ ...editingCategory, subcategories: next });
+                                }}
+                                className="w-32 rounded border border-neutral-300 bg-white px-2 py-1 font-mono"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingCategory({
+                                    ...editingCategory,
+                                    subcategories: editingCategory.subcategories.filter((_, i) => i !== idx),
+                                  });
+                                }}
+                                className="rounded p-1 text-red-600 hover:bg-red-50 cursor-pointer"
+                                title="Remove subcategory"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-amber-200">
+                        <label className="inline-flex items-center gap-2 font-bold text-[#101419] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={editingCategory.isActive}
+                            onChange={(e) => setEditingCategory({ ...editingCategory, isActive: e.target.checked })}
+                          />
+                          Visible on Storefront
+                        </label>
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setEditingCategory(null)}
+                            className="rounded-lg border border-neutral-300 bg-white px-3 py-1.5 font-bold cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const res = await authFetch(`/api/admin/categories/${editingCategory.id}`, {
+                                method: 'PUT',
+                                body: JSON.stringify(editingCategory),
+                              });
+                              if (res.ok) {
+                                notify('Category updated.');
+                                setEditingCategory(null);
+                                loadDashboard();
+                                onRefreshStorefront();
+                              } else {
+                                const err = await res.json();
+                                notify(err.error || 'Failed to update category.');
+                              }
+                            }}
+                            className="rounded-lg bg-[#FFC107] px-4 py-1.5 font-extrabold text-[#101419] cursor-pointer"
+                          >
+                            Save Category
+                          </button>
+                        </div>
+                      </div>
                     </div>
-                  ))}
+                  )}
+
+                  <div className="divide-y divide-neutral-200">
+                    {data.categories.map((c) => (
+                      <div key={c.id} className="py-3 flex justify-between items-center gap-3">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-[#101419]">{c.name}</span>
+                            {!c.isActive && (
+                              <span className="rounded bg-neutral-200 px-1.5 py-0.5 text-[10px] font-bold text-neutral-700">
+                                Hidden
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-neutral-500">
+                            {c.subcategories.length} subcategories · <span className="font-mono">{c.slug}</span>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingCategory(c);
+                              setNewSubcatName('');
+                            }}
+                            className="rounded border border-neutral-300 bg-white px-2.5 py-1 font-bold text-[#101419] hover:border-[#FFC107] hover:bg-[#FFFBEB] cursor-pointer"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const res = await authFetch(`/api/admin/categories/${c.id}`, { method: 'DELETE' });
+                              if (res.ok) {
+                                notify('Category deleted.');
+                                loadDashboard();
+                                onRefreshStorefront();
+                              } else {
+                                const err = await res.json();
+                                notify(err.error || 'Cannot delete category.');
+                              }
+                            }}
+                            className="rounded border border-neutral-200 p-1.5 text-red-600 hover:bg-red-50 cursor-pointer"
+                            title="Delete category"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Manage Brands */}
+                <div className="rounded-xl border border-neutral-200 bg-white p-6 space-y-4 text-xs">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-base font-extrabold text-[#101419]">Manage Brands</h3>
+                    <span className="text-[11px] text-neutral-500">{data.brands.length} brands</span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      value={newBrandName}
+                      onChange={(e) => setNewBrandName(e.target.value)}
+                      placeholder="New Brand Name"
+                      className="flex-1 min-w-[140px] rounded-lg border border-neutral-300 px-3 py-2"
+                    />
+                    <input
+                      value={newBrandCountry}
+                      onChange={(e) => setNewBrandCountry(e.target.value)}
+                      placeholder="Country"
+                      className="w-28 rounded-lg border border-neutral-300 px-3 py-2"
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!newBrandName.trim()) return;
+                        const res = await authFetch('/api/admin/brands', {
+                          method: 'POST',
+                          body: JSON.stringify({ name: newBrandName, country: newBrandCountry || 'India' }),
+                        });
+                        if (res.ok) {
+                          setNewBrandName('');
+                          notify('Brand added.');
+                          loadDashboard();
+                          onRefreshStorefront();
+                        } else {
+                          const err = await res.json();
+                          notify(err.error || 'Could not add brand.');
+                        }
+                      }}
+                      className="rounded-lg bg-[#FFC107] px-4 py-2 font-extrabold text-[#101419] cursor-pointer"
+                    >
+                      Add
+                    </button>
+                  </div>
+
+                  {/* Brand Edit Card */}
+                  {editingBrand && (
+                    <div className="rounded-xl border-2 border-[#FFC107] bg-[#FFFBEB] p-4 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-sm font-extrabold text-[#101419]">
+                          Editing Brand: {editingBrand.name}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setEditingBrand(null)}
+                          className="text-xs font-bold text-neutral-600 hover:text-[#101419] cursor-pointer"
+                        >
+                          Close
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="font-bold text-neutral-700">Brand Name</label>
+                          <input
+                            value={editingBrand.name}
+                            onChange={(e) => setEditingBrand({ ...editingBrand, name: e.target.value })}
+                            className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2"
+                          />
+                        </div>
+                        <div>
+                          <label className="font-bold text-neutral-700">URL Slug</label>
+                          <input
+                            value={editingBrand.slug}
+                            onChange={(e) => setEditingBrand({ ...editingBrand, slug: e.target.value })}
+                            className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="font-bold text-neutral-700">Country</label>
+                          <input
+                            value={editingBrand.country}
+                            onChange={(e) => setEditingBrand({ ...editingBrand, country: e.target.value })}
+                            className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2"
+                          />
+                        </div>
+                        <div className="flex items-end gap-4 pb-2">
+                          <label className="inline-flex items-center gap-1.5 font-bold cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={editingBrand.featured}
+                              onChange={(e) => setEditingBrand({ ...editingBrand, featured: e.target.checked })}
+                            />
+                            Featured
+                          </label>
+                          <label className="inline-flex items-center gap-1.5 font-bold cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={editingBrand.isActive}
+                              onChange={(e) => setEditingBrand({ ...editingBrand, isActive: e.target.checked })}
+                            />
+                            Active
+                          </label>
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="font-bold text-neutral-700">Description</label>
+                          <textarea
+                            rows={2}
+                            value={editingBrand.description}
+                            onChange={(e) => setEditingBrand({ ...editingBrand, description: e.target.value })}
+                            className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex justify-end gap-2 pt-2 border-t border-amber-200">
+                        <button
+                          type="button"
+                          onClick={() => setEditingBrand(null)}
+                          className="rounded-lg border border-neutral-300 bg-white px-3 py-1.5 font-bold cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await authFetch(`/api/admin/brands/${editingBrand.id}`, {
+                              method: 'PUT',
+                              body: JSON.stringify(editingBrand),
+                            });
+                            if (res.ok) {
+                              notify('Brand updated.');
+                              setEditingBrand(null);
+                              loadDashboard();
+                              onRefreshStorefront();
+                            } else {
+                              const err = await res.json();
+                              notify(err.error || 'Failed to update brand.');
+                            }
+                          }}
+                          className="rounded-lg bg-[#FFC107] px-4 py-1.5 font-extrabold text-[#101419] cursor-pointer"
+                        >
+                          Save Brand
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="divide-y divide-neutral-200">
+                    {data.brands.map((b) => (
+                      <div key={b.id} className="py-3 flex justify-between items-center gap-3">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-[#101419]">{b.name}</span>
+                            {b.featured && (
+                              <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-[#101419]">
+                                Featured
+                              </span>
+                            )}
+                            {!b.isActive && (
+                              <span className="rounded bg-neutral-200 px-1.5 py-0.5 text-[10px] font-bold text-neutral-700">
+                                Hidden
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-neutral-500">
+                            {b.country} · <span className="font-mono">{b.slug}</span>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setEditingBrand(b)}
+                            className="rounded border border-neutral-300 bg-white px-2.5 py-1 font-bold text-[#101419] hover:border-[#FFC107] hover:bg-[#FFFBEB] cursor-pointer"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const res = await authFetch(`/api/admin/brands/${b.id}`, { method: 'DELETE' });
+                              if (res.ok) {
+                                notify('Brand deleted.');
+                                loadDashboard();
+                                onRefreshStorefront();
+                              } else {
+                                const err = await res.json();
+                                notify(err.error || 'Cannot delete brand.');
+                              }
+                            }}
+                            className="rounded border border-neutral-200 p-1.5 text-red-600 hover:bg-red-50 cursor-pointer"
+                            title="Delete brand"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               </div>
             </div>
@@ -734,6 +1156,12 @@ export function AdminPage({ onOpenDoc, onRefreshStorefront, onSignInGoogle }: Ad
                         {ord.shippingAddress.city}, {ord.shippingAddress.pincode} · {ord.paymentMethod.toUpperCase()} ({ord.paymentStatus}) · AWB:{' '}
                         <span className="font-mono">{ord.awbNumber || 'Unassigned'}</span>
                       </div>
+                      {ord.paymentMethod === 'cod' && (ord.advancePaidInr ?? 0) > 0 && (
+                        <div className="mt-0.5 text-[11px] font-semibold text-emerald-700">
+                          10% Advance Paid: <span className="font-mono">{formatINR(ord.advancePaidInr!)}</span> · COD Balance Due:{' '}
+                          <span className="font-mono">{formatINR(ord.codBalanceInr ?? 0)}</span>
+                        </div>
+                      )}
                     </div>
                     <div className="font-mono text-base font-extrabold">{formatINR(ord.totalInr)}</div>
                   </div>

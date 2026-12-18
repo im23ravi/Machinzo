@@ -92,7 +92,7 @@ export function DocumentModal({ type, order, quotation, settings, onClose }: Doc
                   <div className="text-base font-bold">{order.orderNumber}</div>
                   <div className="mt-2 text-sm font-bold">
                     {order.paymentMethod === 'cod'
-                      ? `COD COLLECT: ${formatINR(order.totalInr)}`
+                      ? `COD COLLECT: ${formatINR((order.codBalanceInr ?? 0) > 0 ? order.codBalanceInr! : order.totalInr)}`
                       : 'PREPAID SHIPMENT'}
                   </div>
                   <div className="mt-1 text-xs">
@@ -262,6 +262,18 @@ export function DocumentModal({ type, order, quotation, settings, onClose }: Doc
                     <span>Grand Total (INR)</span>
                     <span>{formatINR(order.totalInr)}</span>
                   </div>
+                  {order.paymentMethod === 'cod' && (order.advancePaidInr ?? 0) > 0 && (
+                    <>
+                      <div className="flex justify-between text-emerald-700 pt-1">
+                        <span>10% COD Advance Paid</span>
+                        <span>-{formatINR(order.advancePaidInr!)}</span>
+                      </div>
+                      <div className="flex justify-between font-bold text-[#101419]">
+                        <span>Balance Due on Delivery</span>
+                        <span>{formatINR(order.codBalanceInr ?? Math.max(0, order.totalInr - order.advancePaidInr!))}</span>
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
               <p className="text-[11px] text-neutral-500 border-t border-neutral-200 pt-3">

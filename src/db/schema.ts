@@ -198,8 +198,10 @@ export const orders = pgTable('orders', {
   gstTotalInr: integer('gst_total_inr').notNull(),
   shippingInr: integer('shipping_inr').notNull().default(0),
   totalInr: integer('total_inr').notNull(),
+  advancePaidInr: integer('advance_paid_inr').notNull().default(0),
+  codBalanceInr: integer('cod_balance_inr').notNull().default(0),
   paymentMethod: text('payment_method').notNull().default('razorpay'), // razorpay | cod
-  paymentStatus: text('payment_status').notNull().default('pending'), // pending | paid | failed | cod_pending | cod_settled | refunded
+  paymentStatus: text('payment_status').notNull().default('pending'), // pending | paid | failed | cod_advance_pending | cod_pending | cod_settled | refunded
   razorpayOrderId: text('razorpay_order_id').notNull().default(''),
   razorpayPaymentId: text('razorpay_payment_id').notNull().default(''),
   orderStatus: text('order_status').notNull().default('new'), // new | confirmed | packing | ready_to_dispatch | shipped | in_transit | delivered | cancelled | return_requested | returned

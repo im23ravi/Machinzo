@@ -7,7 +7,6 @@ import {
   ShieldCheck,
   Tag,
   Trash2,
-  Truck,
 } from 'lucide-react';
 import type {
   CartItem,
@@ -78,6 +77,8 @@ export function CartCheckoutPage({
     order: Order;
     razorpayOrderId: string;
     amountInr: number;
+    isCodAdvance?: boolean;
+    codBalanceInr?: number;
   } | null>(null);
 
   useEffect(() => {
@@ -115,6 +116,8 @@ export function CartCheckoutPage({
 
   const shippingInr = shippingCheck?.shippingInr ?? (netInclusive >= settings.freeShippingThresholdInr ? 0 : 650);
   const grandTotal = netInclusive + shippingInr;
+  const codAdvanceInr = Math.round(grandTotal * 0.1);
+  const codBalanceInr = Math.max(0, grandTotal - codAdvanceInr);
   const codAllowed = settings.codEnabled && grandTotal <= settings.codMaxOrderInr;
 
   const handleApplyCoupon = async () => {
@@ -197,17 +200,14 @@ export function CartCheckoutPage({
         return;
       }
 
-      if (paymentMethod === 'cod') {
-        onClearCart();
-        onNavigate({ name: 'order-confirmation', order: data.order });
-        return;
-      }
-
-      // Razorpay online payment verification
+      // Razorpay online payment verification (100% for Razorpay, 10% mandatory advance for COD)
+      const isCodAdvance = paymentMethod === 'cod';
       setPendingRazorpay({
         order: data.order,
         razorpayOrderId: data.razorpay.razorpayOrderId,
-        amountInr: data.order.totalInr,
+        amountInr: data.razorpay?.amountInr ?? (isCodAdvance ? codAdvanceInr : data.order.totalInr),
+        isCodAdvance,
+        codBalanceInr: data.codBalanceInr ?? (isCodAdvance ? codBalanceInr : 0),
       });
     } catch {
       setCheckoutError('Network error while placing order.');
@@ -480,20 +480,40 @@ export function CartCheckoutPage({
                       disabled={!codAllowed}
                       onClick={() => setPaymentMethod('cod')}
                       className={`rounded-xl border-2 p-4 text-left transition-colors ${
-                        paymentMethod === 'cod' ? 'border-[#101419] bg-[#F5F6F8]' : 'border-neutral-200'
+                        paymentMethod === 'cod' ? 'border-[#101419] bg-[#FFFBEB]' : 'border-neutral-200'
                       } ${!codAllowed ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
                     >
-                      <div className="flex items-center justify-between">
+                      <div className="flex items-center justify-between gap-2">
                         <span className="text-sm font-extrabold text-[#101419]">Cash on Delivery (COD)</span>
-                        <Truck className="h-4 w-4 text-[#101419]" />
+                        <span className="rounded bg-[#FFC107] px-2 py-0.5 text-[10px] font-extrabold text-[#101419] shrink-0">
+                          10% Advance
+                        </span>
                       </div>
                       <p className="mt-1 text-xs text-neutral-600">
                         {codAllowed
-                          ? 'Pay via Cash or UPI on site delivery'
+                          ? `Mandatory 10% advance (${formatINR(codAdvanceInr)}) online · Pay remaining 90% (${formatINR(codBalanceInr)}) on delivery`
                           : `Available up to ${formatINR(settings.codMaxOrderInr)}`}
                       </p>
                     </button>
                   </div>
+
+                  {paymentMethod === 'cod' && codAllowed && (
+                    <div className="rounded-xl border border-[#FFC107] bg-[#FFFBEB] p-4 text-xs space-y-2">
+                      <div className="font-extrabold text-[#101419]">
+                        COD Split Payment Summary (Mandatory 10% Token Advance)
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                        <div className="rounded-lg bg-white border border-amber-200 p-3">
+                          <div className="text-neutral-500">Pay Now Online (10% Mandatory)</div>
+                          <div className="font-mono text-base font-extrabold text-[#101419]">{formatINR(codAdvanceInr)}</div>
+                        </div>
+                        <div className="rounded-lg bg-white border border-neutral-200 p-3">
+                          <div className="text-neutral-500">Pay Cash / UPI on Delivery (90%)</div>
+                          <div className="font-mono text-base font-extrabold text-[#101419]">{formatINR(codBalanceInr)}</div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
 
                   <div>
                     <label className="text-xs font-bold text-neutral-700">Delivery / Site Instructions (Optional)</label>
@@ -557,9 +577,21 @@ export function CartCheckoutPage({
                   <span className="font-mono">{shippingInr === 0 ? 'FREE' : formatINR(shippingInr)}</span>
                 </div>
                 <div className="flex justify-between border-t border-neutral-200 pt-3 text-base font-extrabold text-[#101419]">
-                  <span>Total Payable</span>
+                  <span>Total Order Value</span>
                   <span className="font-mono tabular-nums">{formatINR(grandTotal)}</span>
                 </div>
+                {mode === 'checkout' && paymentMethod === 'cod' && (
+                  <div className="rounded-lg bg-[#FFFBEB] border border-amber-300 p-2.5 space-y-1">
+                    <div className="flex justify-between font-extrabold text-[#101419]">
+                      <span>Pay Now (10% COD Advance)</span>
+                      <span className="font-mono">{formatINR(codAdvanceInr)}</span>
+                    </div>
+                    <div className="flex justify-between text-neutral-700">
+                      <span>Balance on Delivery (90% COD)</span>
+                      <span className="font-mono">{formatINR(codBalanceInr)}</span>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {checkoutError && (
@@ -587,7 +619,7 @@ export function CartCheckoutPage({
                   {submitting
                     ? 'Processing Order...'
                     : paymentMethod === 'cod'
-                      ? `Place COD Order (${formatINR(grandTotal)})`
+                      ? `Pay 10% COD Advance (${formatINR(codAdvanceInr)}) & Place Order`
                       : `Pay Securely via Razorpay (${formatINR(grandTotal)})`}
                 </button>
               )}
@@ -606,16 +638,26 @@ export function CartCheckoutPage({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
           <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-neutral-200 pb-3">
-              <span className="text-sm font-extrabold text-[#101419]">Razorpay Payment Authorization</span>
+              <span className="text-sm font-extrabold text-[#101419]">
+                {pendingRazorpay.isCodAdvance ? '10% Mandatory COD Advance Payment' : 'Razorpay Payment Authorization'}
+              </span>
               <span className="font-mono text-xs text-neutral-500">{pendingRazorpay.razorpayOrderId}</span>
             </div>
             <div className="rounded-lg bg-[#F5F6F8] p-4 space-y-1 text-xs">
               <div className="text-neutral-600">Order Reference: <strong className="font-mono">{pendingRazorpay.order.orderNumber}</strong></div>
               <div className="text-lg font-extrabold font-mono text-[#101419]">{formatINR(pendingRazorpay.amountInr)}</div>
+              {pendingRazorpay.isCodAdvance && (
+                <div className="font-semibold text-[#101419]">
+                  10% Advance Paid Now · Remaining 90% COD Balance on Delivery:{' '}
+                  <span className="font-mono">{formatINR(pendingRazorpay.codBalanceInr || 0)}</span>
+                </div>
+              )}
               <div className="text-neutral-500">Supports UPI, RuPay/Visa/Mastercard, and Corporate NetBanking</div>
             </div>
             <p className="text-xs text-neutral-600">
-              Click below to complete server-side signature verification and generate your confirmed GST Tax Invoice.
+              {pendingRazorpay.isCodAdvance
+                ? 'Complete this mandatory 10% advance payment to confirm your COD order and schedule dispatch.'
+                : 'Click below to complete server-side signature verification and generate your confirmed GST Tax Invoice.'}
             </p>
             <div className="flex gap-3">
               <button
@@ -624,7 +666,11 @@ export function CartCheckoutPage({
                 onClick={handleCompleteRazorpayVerification}
                 className="flex-1 rounded-lg bg-[#FFC107] py-3 text-xs font-extrabold text-[#101419] hover:bg-[#E5AC00] cursor-pointer"
               >
-                {submitting ? 'Verifying Signature...' : 'Authorize & Complete Payment'}
+                {submitting
+                  ? 'Verifying Signature...'
+                  : pendingRazorpay.isCodAdvance
+                    ? `Pay ${formatINR(pendingRazorpay.amountInr)} & Confirm COD Order`
+                    : 'Authorize & Complete Payment'}
               </button>
               <button
                 type="button"
@@ -671,6 +717,12 @@ export function OrderConfirmationPage({ order, onNavigate, onOpenInvoice }: Orde
             <div>
               <div className="text-neutral-500">Order Total</div>
               <div className="font-mono text-base font-extrabold text-[#101419]">{formatINR(order.totalInr)}</div>
+              {order.paymentMethod === 'cod' && (order.advancePaidInr || 0) > 0 && (
+                <div className="mt-1 text-[11px] font-semibold text-emerald-700">
+                  10% Advance Paid: <span className="font-mono">{formatINR(order.advancePaidInr || 0)}</span> · COD Bal:{' '}
+                  <span className="font-mono">{formatINR(order.codBalanceInr || 0)}</span>
+                </div>
+              )}
             </div>
             <div>
               <div className="text-neutral-500">Payment Mode</div>

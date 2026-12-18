@@ -141,11 +141,11 @@ async function getBusinessConfig() {
   return (rows[0]?.value ?? {
     brandName: 'MACHINZO',
     legalName: 'Machinzo Industrial Equipment (Demo Store)',
-    gstin: '27AAACM0000A1Z5',
+    gstin: '09AMYPY1484G2Z1',
     supportEmail: 'support@machinzo.example',
-    supportPhone: '+91 98000 00000',
-    whatsappNumber: '919800000000',
-    warehouseAddress: 'Plot 14, Industrial Logistics Park, Bhiwandi, Maharashtra 421302',
+    supportPhone: '+91 73552 87418',
+    whatsappNumber: '917355287418',
+    warehouseAddress: '166 B, E-2, KVS, Dada Nagar, Kanpur, Uttar Pradesh, 208022',
     codEnabled: true,
     codMaxOrderInr: 75000,
     freeShippingThresholdInr: 25000,
@@ -214,15 +214,24 @@ async function startServer() {
       };
       const entity = event.payload?.payment?.entity;
       if (event.event === 'payment.captured' && entity?.order_id) {
-        await db
-          .update(orders)
-          .set({
-            paymentStatus: 'paid',
-            orderStatus: 'confirmed',
-            razorpayPaymentId: entity.id || '',
-            updatedAt: new Date(),
-          })
-          .where(eq(orders.razorpayOrderId, entity.order_id));
+        const matched = await db.select().from(orders).where(eq(orders.razorpayOrderId, entity.order_id)).limit(1);
+        if (matched.length > 0) {
+          const ord = matched[0];
+          const isCod = ord.paymentMethod === 'cod';
+          const adv = isCod ? Math.round(ord.totalInr * 0.1) : ord.totalInr;
+          const bal = isCod ? Math.max(0, ord.totalInr - adv) : 0;
+          await db
+            .update(orders)
+            .set({
+              paymentStatus: isCod ? 'cod_pending' : 'paid',
+              orderStatus: 'confirmed',
+              advancePaidInr: adv,
+              codBalanceInr: bal,
+              razorpayPaymentId: entity.id || '',
+              updatedAt: new Date(),
+            })
+            .where(eq(orders.id, ord.id));
+        }
       }
       res.json({ received: true });
     } catch (err) {
@@ -529,10 +538,11 @@ async function startServer() {
 
       const orderNumber = `MCZ-2026-${Math.floor(1000 + Math.random() * 8999)}`;
 
-      let razorpayPayload: Awaited<ReturnType<typeof createRazorpayPaymentOrder>> | null = null;
-      if (data.paymentMethod === 'razorpay') {
-        razorpayPayload = await createRazorpayPaymentOrder(totalInr, orderNumber);
-      }
+      const isCod = data.paymentMethod === 'cod';
+      const codAdvanceInr = isCod ? Math.round(totalInr * 0.1) : totalInr;
+      const codBalanceInr = isCod ? Math.max(0, totalInr - codAdvanceInr) : 0;
+
+      const razorpayPayload = await createRazorpayPaymentOrder(codAdvanceInr, orderNumber);
 
       // Reserve inventory on order placement
       for (const item of dbItems) {
@@ -565,19 +575,20 @@ async function startServer() {
           gstTotalInr,
           shippingInr,
           totalInr,
+          advancePaidInr: 0,
+          codBalanceInr,
           paymentMethod: data.paymentMethod,
-          paymentStatus: data.paymentMethod === 'cod' ? 'cod_pending' : 'pending',
-          razorpayOrderId: razorpayPayload?.razorpayOrderId || '',
-          orderStatus: data.paymentMethod === 'cod' ? 'confirmed' : 'new',
+          paymentStatus: isCod ? 'cod_advance_pending' : 'pending',
+          razorpayOrderId: razorpayPayload.razorpayOrderId,
+          orderStatus: 'new',
           courierPartner: pinCheck.carrier,
           trackingHistory: [
             {
-              status: data.paymentMethod === 'cod' ? 'Order Confirmed (COD)' : 'Order Created',
+              status: isCod ? 'Order Created (10% COD Advance Pending)' : 'Order Created',
               location: `${data.shippingAddress.city}, ${data.shippingAddress.state}`,
-              description:
-                data.paymentMethod === 'cod'
-                  ? 'COD order confirmed. Queued for regional hub dispatch.'
-                  : 'Order initialized. Awaiting online payment verification.',
+              description: isCod
+                ? `Awaiting mandatory 10% COD advance payment (₹${codAdvanceInr.toLocaleString('en-IN')}). Remaining ₹${codBalanceInr.toLocaleString('en-IN')} payable on delivery.`
+                : 'Order initialized. Awaiting online payment verification.',
               timestamp: new Date().toISOString().slice(0, 16).replace('T', ' '),
             },
           ],
@@ -587,8 +598,13 @@ async function startServer() {
 
       res.status(201).json({
         order: created[0],
-        razorpay: razorpayPayload,
-        emailNotificationStatus: 'Order confirmation queued for delivery to buyer email.',
+        razorpay: {
+          ...razorpayPayload,
+          amountInr: codAdvanceInr,
+        },
+        codAdvanceInr,
+        codBalanceInr,
+        emailNotificationStatus: 'Order initialized and awaiting payment verification.',
       });
     } catch (err) {
       console.error('Create order error:', err);
@@ -620,12 +636,18 @@ async function startServer() {
         return;
       }
       const order = existing[0];
+      const isCod = order.paymentMethod === 'cod';
+      const advancePaidInr = isCod ? Math.round(order.totalInr * 0.1) : order.totalInr;
+      const codBalanceInr = isCod ? Math.max(0, order.totalInr - advancePaidInr) : 0;
+
       const history = [
         ...order.trackingHistory,
         {
-          status: 'Payment Verified',
+          status: isCod ? '10% COD Advance Verified' : 'Payment Verified',
           location: 'Online Gateway',
-          description: `Razorpay payment ${razorpayPaymentId} verified. Ready for packing.`,
+          description: isCod
+            ? `Mandatory 10% COD advance (₹${advancePaidInr.toLocaleString('en-IN')}) verified via ${razorpayPaymentId}. Remaining ₹${codBalanceInr.toLocaleString('en-IN')} due on delivery.`
+            : `Razorpay payment ${razorpayPaymentId} verified. Ready for packing.`,
           timestamp: new Date().toISOString().slice(0, 16).replace('T', ' '),
         },
       ];
@@ -633,8 +655,10 @@ async function startServer() {
       const updated = await db
         .update(orders)
         .set({
-          paymentStatus: 'paid',
+          paymentStatus: isCod ? 'cod_pending' : 'paid',
           orderStatus: 'confirmed',
+          advancePaidInr,
+          codBalanceInr,
           razorpayPaymentId,
           trackingHistory: history,
           updatedAt: new Date(),
@@ -1116,8 +1140,14 @@ async function startServer() {
         if (ord.orderStatus === 'delivered') deliveredOrders += 1;
         if (['return_requested', 'returned'].includes(ord.orderStatus)) returnOrders += 1;
         if (ord.paymentStatus === 'paid') paidOnlineRevenue += ord.totalInr;
-        if (ord.paymentStatus === 'cod_pending') codPendingAmount += ord.totalInr;
-        if (ord.paymentStatus === 'cod_settled') codSettledAmount += ord.totalInr;
+        if (ord.paymentStatus === 'cod_pending') {
+          paidOnlineRevenue += ord.advancePaidInr || 0;
+          codPendingAmount += ord.codBalanceInr > 0 ? ord.codBalanceInr : ord.totalInr;
+        }
+        if (ord.paymentStatus === 'cod_settled') {
+          paidOnlineRevenue += ord.advancePaidInr || 0;
+          codSettledAmount += ord.codBalanceInr > 0 ? ord.codBalanceInr : ord.totalInr;
+        }
       }
 
       const lowStockProducts = allProducts.filter((p) => p.stockAvailable <= p.lowStockThreshold);
@@ -1425,20 +1455,54 @@ async function startServer() {
     try {
       const id = Number(req.params['id']);
       const b = req.body;
+      const slug =
+        b.slug !== undefined
+          ? String(b.slug)
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, '-')
+              .replace(/(^-|-$)/g, '')
+          : undefined;
       const updated = await db
         .update(categories)
         .set({
-          ...(b.name !== undefined ? { name: String(b.name) } : {}),
+          ...(b.name !== undefined ? { name: String(b.name).trim() } : {}),
+          ...(slug ? { slug } : {}),
           ...(b.description !== undefined ? { description: String(b.description) } : {}),
-          ...(b.subcategories !== undefined ? { subcategories: b.subcategories } : {}),
+          ...(b.imageUrl !== undefined ? { imageUrl: String(b.imageUrl) } : {}),
+          ...(b.bannerTitle !== undefined ? { bannerTitle: String(b.bannerTitle) } : {}),
+          ...(b.bannerSubtitle !== undefined ? { bannerSubtitle: String(b.bannerSubtitle) } : {}),
+          ...(Array.isArray(b.subcategories) ? { subcategories: b.subcategories } : {}),
+          ...(b.sortOrder !== undefined ? { sortOrder: Number(b.sortOrder) } : {}),
           ...(b.isActive !== undefined ? { isActive: Boolean(b.isActive) } : {}),
         })
         .where(eq(categories.id, id))
         .returning();
+      if (updated.length === 0) {
+        res.status(404).json({ error: 'Category not found.' });
+        return;
+      }
+      await logAudit(req.authCtx!.email, 'UPDATE_CATEGORY', 'category', String(id), updated[0].name);
       res.json({ category: updated[0] });
     } catch (err) {
       console.error('Update category error:', err);
-      res.status(400).json({ error: 'Unable to update category.' });
+      res.status(400).json({ error: 'Unable to update category (slug may already exist).' });
+    }
+  });
+
+  app.delete('/api/admin/categories/:id', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const id = Number(req.params['id']);
+      const linked = await db.select({ id: products.id }).from(products).where(eq(products.categoryId, id)).limit(1);
+      if (linked.length > 0) {
+        res.status(400).json({ error: 'Cannot delete a category that has products. Reassign products or mark it Hidden instead.' });
+        return;
+      }
+      await db.delete(categories).where(eq(categories.id, id));
+      await logAudit(req.authCtx!.email, 'DELETE_CATEGORY', 'category', String(id), 'Deleted empty category');
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Delete category error:', err);
+      res.status(400).json({ error: 'Unable to delete category.' });
     }
   });
 
@@ -1456,10 +1520,63 @@ async function startServer() {
           featured: Boolean(b.featured ?? true),
         })
         .returning();
+      await logAudit(req.authCtx!.email, 'CREATE_BRAND', 'brand', String(created[0].id), created[0].name);
       res.status(201).json({ brand: created[0] });
     } catch (err) {
       console.error('Create brand error:', err);
       res.status(400).json({ error: 'Unable to create brand.' });
+    }
+  });
+
+  app.put('/api/admin/brands/:id', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const id = Number(req.params['id']);
+      const b = req.body;
+      const slug =
+        b.slug !== undefined
+          ? String(b.slug)
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, '-')
+              .replace(/(^-|-$)/g, '')
+          : undefined;
+      const updated = await db
+        .update(brands)
+        .set({
+          ...(b.name !== undefined ? { name: String(b.name).trim() } : {}),
+          ...(slug ? { slug } : {}),
+          ...(b.country !== undefined ? { country: String(b.country) } : {}),
+          ...(b.description !== undefined ? { description: String(b.description) } : {}),
+          ...(b.featured !== undefined ? { featured: Boolean(b.featured) } : {}),
+          ...(b.isActive !== undefined ? { isActive: Boolean(b.isActive) } : {}),
+        })
+        .where(eq(brands.id, id))
+        .returning();
+      if (updated.length === 0) {
+        res.status(404).json({ error: 'Brand not found.' });
+        return;
+      }
+      await logAudit(req.authCtx!.email, 'UPDATE_BRAND', 'brand', String(id), updated[0].name);
+      res.json({ brand: updated[0] });
+    } catch (err) {
+      console.error('Update brand error:', err);
+      res.status(400).json({ error: 'Unable to update brand (slug may already exist).' });
+    }
+  });
+
+  app.delete('/api/admin/brands/:id', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const id = Number(req.params['id']);
+      const linked = await db.select({ id: products.id }).from(products).where(eq(products.brandId, id)).limit(1);
+      if (linked.length > 0) {
+        res.status(400).json({ error: 'Cannot delete a brand that has products. Reassign products or mark it Inactive instead.' });
+        return;
+      }
+      await db.delete(brands).where(eq(brands.id, id));
+      await logAudit(req.authCtx!.email, 'DELETE_BRAND', 'brand', String(id), 'Deleted unused brand');
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Delete brand error:', err);
+      res.status(400).json({ error: 'Unable to delete brand.' });
     }
   });
 
@@ -1522,7 +1639,7 @@ async function startServer() {
         state: ord.shippingAddress.state,
         pincode: ord.shippingAddress.pincode,
         paymentMethod: ord.paymentMethod,
-        totalInr: ord.totalInr,
+        totalInr: ord.paymentMethod === 'cod' && ord.codBalanceInr > 0 ? ord.codBalanceInr : ord.totalInr,
         weightKg: ord.items.reduce((s, i) => s + i.qty * 12, 10),
         courierPartner: req.body?.courierPartner || ord.courierPartner,
       });

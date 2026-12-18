@@ -197,7 +197,7 @@ export function ProductDetailPage({
     }
   };
 
-  const whatsappDigits = (settings.whatsappNumber || '919800000000').replace(/\D/g, '');
+  const whatsappDigits = (settings.whatsappNumber || '917355287418').replace(/\D/g, '');
   const whatsappHref = `https://wa.me/${whatsappDigits}?text=${encodeURIComponent(
     `Hello MACHINZO, I would like a quote/details for ${product.name} (SKU: ${product.sku}, Model: ${product.modelNumber}).`,
   )}`;

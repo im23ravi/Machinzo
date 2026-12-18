@@ -3,7 +3,7 @@ interface MachinzoLogoProps {
   className?: string;
 }
 
-const LOGO_SRC = '/assets/aistudio/Screenshot_20261217_230320_Gallery_af0a765e.jpg';
+const LOGO_SRC = '/assets/aistudio/image_bc6abe01__1__0188c932.jpg';
 
 /**
  * Exact attached MACHINZO logo rendered without modifying its shape, font, or colors.

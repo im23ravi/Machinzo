@@ -32,11 +32,11 @@ import { AllCategoriesPage, BrandsPage, CmsContentPage, SupportPage, TrackOrderP
 const DEFAULT_SETTINGS: SiteSettings = {
   brandName: 'MACHINZO',
   legalName: 'Machinzo Industrial Equipment (Demo Store)',
-  gstin: '27AAACM0000A1Z5',
+  gstin: '09AMYPY1484G2Z1',
   supportEmail: 'support@machinzo.example',
-  supportPhone: '+91 98000 00000',
-  whatsappNumber: '919800000000',
-  warehouseAddress: 'Plot 14, Industrial Logistics Park, Bhiwandi, Maharashtra 421302',
+  supportPhone: '+91 73552 87418',
+  whatsappNumber: '917355287418',
+  warehouseAddress: '166 B, E-2, KVS, Dada Nagar, Kanpur, Uttar Pradesh, 208022',
   codEnabled: true,
   codMaxOrderInr: 75000,
   freeShippingThresholdInr: 25000,
@@ -51,8 +51,21 @@ function loadLocal<T>(key: string, fallback: T): T {
   }
 }
 
+function getInitialRouteFromUrl(): ViewRoute {
+  const path = window.location.pathname.replace(/\/+$/, '') || '/';
+  const params = new URLSearchParams(window.location.search);
+  if (path === '/admin' || params.get('page') === 'admin' || window.location.hash === '#/admin') {
+    return { name: 'admin' };
+  }
+  const prodSlug = params.get('product');
+  if (prodSlug) {
+    return { name: 'product', slug: prodSlug };
+  }
+  return { name: 'home' };
+}
+
 export default function App() {
-  const [route, setRoute] = useState<ViewRoute>({ name: 'home' });
+  const [route, setRoute] = useState<ViewRoute>(() => getInitialRouteFromUrl());
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
 
@@ -107,13 +120,13 @@ export default function App() {
     fetchBootstrap();
   }, [fetchBootstrap]);
 
-  // Sync URL query params for direct SEO links (?product=...)
+  // Sync URL on browser Back / Forward navigation
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const prodSlug = params.get('product');
-    if (prodSlug) {
-      setRoute({ name: 'product', slug: prodSlug });
-    }
+    const onPopState = () => {
+      setRoute(getInitialRouteFromUrl());
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
   // Firebase Auth listener
@@ -182,6 +195,12 @@ export default function App() {
 
   const navigate = (nextRoute: ViewRoute) => {
     setRoute(nextRoute);
+    const currentPath = window.location.pathname.replace(/\/+$/, '') || '/';
+    if (nextRoute.name === 'admin' && currentPath !== '/admin') {
+      window.history.pushState({}, '', '/admin');
+    } else if (nextRoute.name !== 'admin' && currentPath === '/admin') {
+      window.history.pushState({}, '', '/');
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
     if (nextRoute.name === 'product') {
       const found = products.find((p) => p.slug === nextRoute.slug);

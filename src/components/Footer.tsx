@@ -34,7 +34,7 @@ export function Footer({ categories, settings, onNavigate }: FooterProps) {
     }
   };
 
-  const whatsappDigits = (settings.whatsappNumber || '919800000000').replace(/\D/g, '');
+  const whatsappDigits = (settings.whatsappNumber || '917355287418').replace(/\D/g, '');
   const whatsappUrl = `https://wa.me/${whatsappDigits}?text=${encodeURIComponent(
     'Hello MACHINZO team, I need assistance with industrial machinery.',
   )}`;
@@ -144,7 +144,7 @@ export function Footer({ categories, settings, onNavigate }: FooterProps) {
 
         <div className="border-t border-neutral-800 bg-black/30">
           <div className="mx-auto max-w-[1440px] px-4 lg:px-8 py-4 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-neutral-500">
-            <span>© {new Date().getFullYear()} MACHINZO. All rights reserved.</span>
+            <span>© {new Date().getFullYear()} IND First Choice. All rights reserved.</span>
             <span>Razorpay Verified Payments · Delhivery Logistics · GST Compliant Billing</span>
           </div>
         </div>

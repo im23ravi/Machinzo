@@ -158,6 +158,8 @@ export interface Order {
   gstTotalInr: number;
   shippingInr: number;
   totalInr: number;
+  advancePaidInr?: number;
+  codBalanceInr?: number;
   paymentMethod: 'razorpay' | 'cod';
   paymentStatus: string;
   razorpayOrderId: string;
