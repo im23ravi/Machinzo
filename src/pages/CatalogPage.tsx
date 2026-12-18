@@ -432,8 +432,8 @@ export function CatalogPage({
                   }`}
                 >
                   <img
-                    src={activeCategoryObj.imageUrl}
-                    alt=""
+                    src={sub.imageUrl || activeCategoryObj.imageUrl}
+                    alt={sub.name}
                     referrerPolicy="no-referrer"
                     className="h-9 w-9 rounded object-cover shrink-0 bg-white"
                   />

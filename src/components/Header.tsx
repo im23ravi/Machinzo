@@ -112,9 +112,9 @@ export function Header({
     <header className="sticky top-0 z-40 bg-white shadow-xs">
       {/* Main White Utility Header */}
       <div className="mx-auto max-w-[1440px] px-4 lg:px-8">
-        <div className="flex h-16 lg:h-[76px] items-center justify-between gap-4 lg:gap-6">
+        <div className="flex h-16 lg:h-[76px] items-center justify-between gap-4 lg:gap-8">
           {/* Brand + Mobile Trigger */}
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
@@ -126,14 +126,14 @@ export function Header({
             <button
               type="button"
               onClick={() => onNavigate({ name: 'home' })}
-              className="cursor-pointer focus:outline-none rounded"
+              className="flex items-center p-0 cursor-pointer focus:outline-none rounded"
             >
               <MachinzoLogo variant="light" />
             </button>
           </div>
 
           {/* Search Bar with Yellow Button */}
-          <div ref={searchRef} className="relative hidden md:block flex-1 max-w-xl">
+          <div ref={searchRef} className="relative hidden md:block flex-1 max-w-2xl">
             <form onSubmit={handleSearchSubmit} className="flex items-center">
               <input
                 type="text"

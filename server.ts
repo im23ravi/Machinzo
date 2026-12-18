@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import { createServer as createViteServer } from 'vite';
-import { and, desc, eq, ilike, or, sql } from 'drizzle-orm';
+import { and, desc, eq, ilike, inArray, like, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from './src/db/index.ts';
 import {
@@ -1225,6 +1225,7 @@ async function startServer() {
           motorPowerSpec: String(b.motorPowerSpec || ''),
           weightKg: Number(b.weightKg ?? 10),
           dimensions: String(b.dimensions || ''),
+          warrantyInfo: String(b.warrantyInfo || b.warrantySummary || '12 Months Manufacturer Warranty against manufacturing defects.'),
           variants: Array.isArray(b.variants) ? b.variants : [],
           specs: Array.isArray(b.specs) ? b.specs : [],
           features: Array.isArray(b.features) ? b.features : [],
@@ -1256,12 +1257,21 @@ async function startServer() {
           ...(b.sku !== undefined ? { sku: String(b.sku).toUpperCase() } : {}),
           ...(b.modelNumber !== undefined ? { modelNumber: String(b.modelNumber) } : {}),
           ...(b.name !== undefined ? { name: String(b.name) } : {}),
+          ...(b.slug !== undefined && String(b.slug).trim()
+            ? {
+                slug: String(b.slug)
+                  .toLowerCase()
+                  .replace(/[^a-z0-9]+/g, '-')
+                  .replace(/(^-|-$)/g, ''),
+              }
+            : {}),
           ...(b.categoryId !== undefined ? { categoryId: Number(b.categoryId) } : {}),
           ...(b.subcategorySlug !== undefined ? { subcategorySlug: String(b.subcategorySlug) } : {}),
           ...(b.brandId !== undefined ? { brandId: Number(b.brandId) } : {}),
           ...(b.shortDescription !== undefined ? { shortDescription: String(b.shortDescription) } : {}),
           ...(b.description !== undefined ? { description: String(b.description) } : {}),
-          ...(b.images !== undefined ? { images: b.images } : {}),
+          ...(Array.isArray(b.images) ? { images: b.images } : {}),
+          ...(b.videoUrl !== undefined ? { videoUrl: String(b.videoUrl) } : {}),
           ...(b.mrpInr !== undefined ? { mrpInr: Number(b.mrpInr) } : {}),
           ...(b.sellingPriceInr !== undefined ? { sellingPriceInr: Number(b.sellingPriceInr) } : {}),
           ...(b.purchasePriceInr !== undefined ? { purchasePriceInr: Number(b.purchasePriceInr) } : {}),
@@ -1270,9 +1280,18 @@ async function startServer() {
           ...(b.stockAvailable !== undefined ? { stockAvailable: Number(b.stockAvailable) } : {}),
           ...(b.stockIncoming !== undefined ? { stockIncoming: Number(b.stockIncoming) } : {}),
           ...(b.stockDamaged !== undefined ? { stockDamaged: Number(b.stockDamaged) } : {}),
+          ...(b.lowStockThreshold !== undefined ? { lowStockThreshold: Number(b.lowStockThreshold) } : {}),
           ...(b.warehouseLocation !== undefined ? { warehouseLocation: String(b.warehouseLocation) } : {}),
           ...(b.capacitySpec !== undefined ? { capacitySpec: String(b.capacitySpec) } : {}),
           ...(b.motorPowerSpec !== undefined ? { motorPowerSpec: String(b.motorPowerSpec) } : {}),
+          ...(b.weightKg !== undefined ? { weightKg: Number(b.weightKg) } : {}),
+          ...(b.dimensions !== undefined ? { dimensions: String(b.dimensions) } : {}),
+          ...(b.warrantyInfo !== undefined ? { warrantyInfo: String(b.warrantyInfo) } : b.warrantySummary !== undefined ? { warrantyInfo: String(b.warrantySummary) } : {}),
+          ...(Array.isArray(b.variants) ? { variants: b.variants } : {}),
+          ...(Array.isArray(b.specs) ? { specs: b.specs } : {}),
+          ...(Array.isArray(b.features) ? { features: b.features } : {}),
+          ...(Array.isArray(b.includedComponents) ? { includedComponents: b.includedComponents } : {}),
+          ...(Array.isArray(b.assemblySteps) ? { assemblySteps: b.assemblySteps } : {}),
           ...(b.isFeatured !== undefined ? { isFeatured: Boolean(b.isFeatured) } : {}),
           ...(b.isBestSeller !== undefined ? { isBestSeller: Boolean(b.isBestSeller) } : {}),
           ...(b.isNewArrival !== undefined ? { isNewArrival: Boolean(b.isNewArrival) } : {}),
@@ -1284,6 +1303,10 @@ async function startServer() {
         })
         .where(eq(products.id, id))
         .returning();
+      if (updated.length === 0) {
+        res.status(404).json({ error: 'Product not found.' });
+        return;
+      }
       await logAudit(req.authCtx!.email, 'UPDATE_PRODUCT', 'product', String(id), updated[0]?.sku || '');
       res.json({ product: updated[0] });
     } catch (err) {
@@ -1325,12 +1348,47 @@ async function startServer() {
   app.delete('/api/admin/products/:id', requireAdmin, async (req: AuthRequest, res) => {
     try {
       const id = Number(req.params['id']);
-      await db.update(products).set({ isActive: false, updatedAt: new Date() }).where(eq(products.id, id));
-      await logAudit(req.authCtx!.email, 'ARCHIVE_PRODUCT', 'product', String(id), 'Marked inactive');
+      const hard = req.query['hard'] === 'true';
+      if (hard) {
+        await db.delete(reviews).where(eq(reviews.productId, id));
+        await db.delete(stockAdjustments).where(eq(stockAdjustments.productId, id));
+        await db.delete(products).where(eq(products.id, id));
+        await logAudit(req.authCtx!.email, 'DELETE_PRODUCT', 'product', String(id), 'Permanently deleted product');
+      } else {
+        await db.update(products).set({ isActive: false, updatedAt: new Date() }).where(eq(products.id, id));
+        await logAudit(req.authCtx!.email, 'ARCHIVE_PRODUCT', 'product', String(id), 'Marked inactive');
+      }
       res.json({ deleted: true });
     } catch (err) {
       console.error('Delete product error:', err);
       res.status(500).json({ error: 'Unable to delete product.' });
+    }
+  });
+
+  app.post('/api/admin/products/clear-demo', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const mode = req.body?.mode === 'all' ? 'all' : 'demo';
+      const targetRows =
+        mode === 'all'
+          ? await db.select({ id: products.id }).from(products)
+          : await db.select({ id: products.id }).from(products).where(like(products.sku, 'MCZ-%'));
+      const ids = targetRows.map((r) => r.id);
+      if (ids.length > 0) {
+        await db.delete(reviews).where(inArray(reviews.productId, ids));
+        await db.delete(stockAdjustments).where(inArray(stockAdjustments.productId, ids));
+        await db.delete(products).where(inArray(products.id, ids));
+      }
+      await logAudit(
+        req.authCtx!.email,
+        mode === 'all' ? 'CLEAR_ALL_PRODUCTS' : 'CLEAR_DEMO_PRODUCTS',
+        'product',
+        '',
+        `Deleted ${ids.length} products`,
+      );
+      res.json({ deletedCount: ids.length });
+    } catch (err) {
+      console.error('Clear products error:', err);
+      res.status(500).json({ error: 'Unable to clear demo products.' });
     }
   });
 

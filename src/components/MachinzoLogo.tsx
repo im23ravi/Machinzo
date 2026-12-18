@@ -3,7 +3,7 @@ interface MachinzoLogoProps {
   className?: string;
 }
 
-const LOGO_SRC = '/assets/aistudio/image_bc6abe01__1__0188c932.jpg';
+const LOGO_SRC = '/assets/machinzo-logo.jpg';
 
 /**
  * Exact attached MACHINZO logo rendered without modifying its shape, font, or colors.
@@ -11,7 +11,7 @@ const LOGO_SRC = '/assets/aistudio/image_bc6abe01__1__0188c932.jpg';
 export function MachinzoLogo({ variant = 'light', className = '' }: MachinzoLogoProps) {
   if (variant === 'dark') {
     return (
-      <span className={`inline-flex items-center rounded-lg bg-white px-3 py-1.5 shadow-sm ${className}`}>
+      <span className={`inline-flex items-center rounded-lg bg-white px-2.5 py-1.5 shadow-sm ${className}`}>
         <img
           src={LOGO_SRC}
           alt="MACHINZO"
@@ -25,7 +25,7 @@ export function MachinzoLogo({ variant = 'light', className = '' }: MachinzoLogo
     <img
       src={LOGO_SRC}
       alt="MACHINZO"
-      className={`h-10 sm:h-12 w-auto object-contain select-none mix-blend-multiply ${className}`}
+      className={`h-10 sm:h-12 lg:h-[50px] w-auto object-contain object-left select-none mix-blend-multiply ${className}`}
     />
   );
 }

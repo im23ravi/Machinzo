@@ -11,6 +11,7 @@ import {
 export interface SubcategoryItem {
   name: string;
   slug: string;
+  imageUrl?: string;
 }
 
 export interface ProductVariant {

@@ -7,16 +7,19 @@ import {
   Download,
   FileSpreadsheet,
   FolderTree,
+  ImagePlus,
   LayoutDashboard,
   Lock,
   MessageSquare,
   Package,
+  Pencil,
   Plus,
   Settings,
   ShieldCheck,
   Tag,
   Trash2,
   Truck,
+  Upload,
   Users,
 } from 'lucide-react';
 import type {
@@ -27,6 +30,7 @@ import type {
   Coupon,
   Order,
   Product,
+  ProductVariant,
   Quotation,
   Review,
   SiteSettings,
@@ -35,6 +39,35 @@ import type {
 } from '../types.ts';
 import { authFetch, setInMemoryAdminToken } from '../lib/firebase.ts';
 import { formatINR } from '../utils/format.ts';
+
+async function readImageFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 900;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(String(reader.result));
+          return;
+        }
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/jpeg', 0.82));
+      };
+      img.onerror = () => resolve(String(reader.result));
+      img.src = String(reader.result);
+    };
+    reader.onerror = () => reject(new Error('Unable to read image file'));
+    reader.readAsDataURL(file);
+  });
+}
 
 interface AdminDashboardData {
   kpis: {
@@ -100,13 +133,15 @@ export function AdminPage({ onOpenDoc, onRefreshStorefront, onSignInGoogle }: Ad
   const [loading, setLoading] = useState(false);
   const [toast, setToast] = useState('');
 
-  // Product Form State
+  // Product Form & Edit State
   const [showAddProduct, setShowAddProduct] = useState(false);
+  const [clearDemoConfirm, setClearDemoConfirm] = useState(false);
   const [newProd, setNewProd] = useState({
     sku: '',
     modelNumber: '',
     name: '',
     categoryId: 1,
+    subcategorySlug: '',
     brandId: 1,
     mrpInr: 12000,
     sellingPriceInr: 9500,
@@ -116,9 +151,27 @@ export function AdminPage({ onOpenDoc, onRefreshStorefront, onSignInGoogle }: Ad
     stockAvailable: 15,
     capacitySpec: '',
     motorPowerSpec: '',
+    weightKg: 10,
+    warrantyInfo: '12 Months Manufacturer Warranty against manufacturing defects.',
     shortDescription: '',
+    description: '',
+    videoUrl: '',
+    images: [] as string[],
+    variants: [] as ProductVariant[],
+    isBestSeller: false,
+    isFeatured: false,
+    isNewArrival: true,
+    isDeal: false,
     seoTitle: '',
   });
+  const [newProdImgUrl, setNewProdImgUrl] = useState('');
+  const [newProdVar, setNewProdVar] = useState({ label: '', skuSuffix: '', capacity: '', motorPower: '', priceInr: 9500, stock: 10 });
+
+  const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [editProdImgUrl, setEditProdImgUrl] = useState('');
+  const [editProdVar, setEditProdVar] = useState({ label: '', skuSuffix: '', capacity: '', motorPower: '', priceInr: 0, stock: 10 });
+  const [editSpecKey, setEditSpecKey] = useState('');
+  const [editSpecVal, setEditSpecVal] = useState('');
 
   // Bulk CSV State
   const [csvText, setCsvText] = useState('sku,model,name,categorySlug,brandSlug,mrp,sellingPrice,purchasePrice,gstRate,hsnCode,stock,capacity,motorPower\nMCZ-PT-9901,M99,Machinzo 125mm Cordless Grinder,power-tools,machinzo-pro,9500,7490,5600,18,84672900,22,125mm,18V Brushless');
@@ -129,6 +182,7 @@ export function AdminPage({ onOpenDoc, onRefreshStorefront, onSignInGoogle }: Ad
   const [newBrandCountry, setNewBrandCountry] = useState('India');
   const [editingCategory, setEditingCategory] = useState<Category | null>(null);
   const [newSubcatName, setNewSubcatName] = useState('');
+  const [newSubcatImgUrl, setNewSubcatImgUrl] = useState('');
   const [editingBrand, setEditingBrand] = useState<Brand | null>(null);
 
   // Inventory adjustment
@@ -300,12 +354,75 @@ export function AdminPage({ onOpenDoc, onRefreshStorefront, onSignInGoogle }: Ad
     const res = await authFetch('/api/admin/products', { method: 'POST', body: JSON.stringify(newProd) });
     if (res.ok) {
       setShowAddProduct(false);
+      setNewProd({
+        sku: '',
+        modelNumber: '',
+        name: '',
+        categoryId: data?.categories[0]?.id || 1,
+        subcategorySlug: '',
+        brandId: data?.brands[0]?.id || 1,
+        mrpInr: 12000,
+        sellingPriceInr: 9500,
+        purchasePriceInr: 7200,
+        gstRate: 18,
+        hsnCode: '8467',
+        stockAvailable: 15,
+        capacitySpec: '',
+        motorPowerSpec: '',
+        weightKg: 10,
+        warrantyInfo: '12 Months Manufacturer Warranty against manufacturing defects.',
+        shortDescription: '',
+        description: '',
+        videoUrl: '',
+        images: [],
+        variants: [],
+        isBestSeller: false,
+        isFeatured: false,
+        isNewArrival: true,
+        isDeal: false,
+        seoTitle: '',
+      });
       notify('Product added to catalog.');
       await loadDashboard();
       onRefreshStorefront();
     } else {
       const err = await res.json();
       notify(err.error || 'Failed to add product.');
+    }
+  };
+
+  const handleSaveEditedProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingProduct) return;
+    const res = await authFetch(`/api/admin/products/${editingProduct.id}`, {
+      method: 'PUT',
+      body: JSON.stringify(editingProduct),
+    });
+    if (res.ok) {
+      setEditingProduct(null);
+      notify('Product updated.');
+      await loadDashboard();
+      onRefreshStorefront();
+    } else {
+      const err = await res.json();
+      notify(err.error || 'Failed to update product.');
+    }
+  };
+
+  const handleClearDemoProducts = async (mode: 'demo' | 'all') => {
+    const res = await authFetch('/api/admin/products/clear-demo', {
+      method: 'POST',
+      body: JSON.stringify({ mode }),
+    });
+    const d = await res.json();
+    if (res.ok) {
+      setClearDemoConfirm(false);
+      setEditingProduct(null);
+      notify(`Cleared ${d.deletedCount} ${mode === 'all' ? 'catalog' : 'demo'} products.`);
+      await loadDashboard();
+      onRefreshStorefront();
+    } else {
+      notify(d.error || 'Unable to clear products.');
     }
   };
 
@@ -333,22 +450,10 @@ export function AdminPage({ onOpenDoc, onRefreshStorefront, onSignInGoogle }: Ad
     }
   };
 
-  const handleDeleteProduct = async (id: number) => {
-    const res = await authFetch(`/api/admin/products/${id}`, { method: 'DELETE' });
+  const handleDeleteProduct = async (id: number, hard = false) => {
+    const res = await authFetch(`/api/admin/products/${id}${hard ? '?hard=true' : ''}`, { method: 'DELETE' });
     if (res.ok) {
-      notify('Product archived.');
-      await loadDashboard();
-      onRefreshStorefront();
-    }
-  };
-
-  const handleQuickProductUpdate = async (id: number, sellingPriceInr: number, stockAvailable: number) => {
-    const res = await authFetch('/api/admin/products/bulk-update', {
-      method: 'POST',
-      body: JSON.stringify({ updates: [{ id, sellingPriceInr, stockAvailable }] }),
-    });
-    if (res.ok) {
-      notify('Price & stock updated.');
+      notify(hard ? 'Product deleted permanently.' : 'Product archived.');
       await loadDashboard();
       onRefreshStorefront();
     }
@@ -538,15 +643,612 @@ export function AdminPage({ onOpenDoc, onRefreshStorefront, onSignInGoogle }: Ad
             <div className="space-y-6">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <h2 className="text-xl font-extrabold text-[#101419]">Product Catalog Management ({data.products.length})</h2>
-                <button
-                  type="button"
-                  onClick={() => setShowAddProduct(!showAddProduct)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#FFC107] px-4 py-2 text-xs font-extrabold text-[#101419] cursor-pointer"
-                >
-                  <Plus className="h-4 w-4" />
-                  Add New Product
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setClearDemoConfirm(!clearDemoConfirm)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-white px-3.5 py-2 text-xs font-bold text-red-700 hover:bg-red-50 cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Clear Demo Products
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAddProduct(!showAddProduct);
+                      setEditingProduct(null);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#FFC107] px-4 py-2 text-xs font-extrabold text-[#101419] cursor-pointer"
+                  >
+                    <Plus className="h-4 w-4" />
+                    Add New Product
+                  </button>
+                </div>
               </div>
+
+              {clearDemoConfirm && (
+                <div className="rounded-xl border-2 border-red-300 bg-red-50 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div>
+                    <div className="font-extrabold text-red-900">Clear Sample / Demo Catalog Products</div>
+                    <p className="text-red-700 mt-0.5">
+                      Choose to remove only seeded demo products (SKUs starting with <span className="font-mono">MCZ-</span>) or clear every product in the catalog so you can start completely fresh.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleClearDemoProducts('demo')}
+                      className="rounded-lg bg-red-600 px-3.5 py-2 font-bold text-white hover:bg-red-700 cursor-pointer"
+                    >
+                      Clear Demo SKUs (MCZ-*)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleClearDemoProducts('all')}
+                      className="rounded-lg bg-[#101419] px-3.5 py-2 font-bold text-white hover:bg-neutral-800 cursor-pointer"
+                    >
+                      Delete ALL Products
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setClearDemoConfirm(false)}
+                      className="rounded-lg border border-neutral-300 bg-white px-3 py-2 font-bold text-neutral-700 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Edit Existing Product Full Panel */}
+              {editingProduct && (
+                <form onSubmit={handleSaveEditedProduct} className="rounded-xl border-2 border-[#FFC107] bg-[#FFFBEB] p-6 space-y-5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 pb-3">
+                    <div>
+                      <h3 className="text-base font-extrabold text-[#101419]">Edit Product: {editingProduct.name}</h3>
+                      <div className="font-mono text-[11px] text-neutral-600">ID #{editingProduct.id} · SKU {editingProduct.sku}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setEditingProduct(null)}
+                      className="rounded-lg border border-neutral-300 bg-white px-3 py-1.5 font-bold text-neutral-700 cursor-pointer"
+                    >
+                      Close Editor
+                    </button>
+                  </div>
+
+                  {/* Basic Details */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="font-bold text-neutral-700">SKU *</label>
+                      <input
+                        required
+                        value={editingProduct.sku}
+                        onChange={(e) => setEditingProduct({ ...editingProduct, sku: e.target.value })}
+                        className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 font-mono uppercase"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-bold text-neutral-700">Model Number *</label>
+                      <input
+                        required
+                        value={editingProduct.modelNumber}
+                        onChange={(e) => setEditingProduct({ ...editingProduct, modelNumber: e.target.value })}
+                        className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-bold text-neutral-700">Product Name *</label>
+                      <input
+                        required
+                        value={editingProduct.name}
+                        onChange={(e) => setEditingProduct({ ...editingProduct, name: e.target.value })}
+                        className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-bold text-neutral-700">Category</label>
+                      <select
+                        value={editingProduct.categoryId}
+                        onChange={(e) => setEditingProduct({ ...editingProduct, categoryId: Number(e.target.value), subcategorySlug: '' })}
+                        className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2"
+                      >
+                        {data.categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="font-bold text-neutral-700">Subcategory</label>
+                      <select
+                        value={editingProduct.subcategorySlug}
+                        onChange={(e) => setEditingProduct({ ...editingProduct, subcategorySlug: e.target.value })}
+                        className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2"
+                      >
+                        <option value="">-- Select Subcategory --</option>
+                        {(data.categories.find((c) => c.id === editingProduct.categoryId)?.subcategories || []).map((s) => (
+                          <option key={s.slug} value={s.slug}>{s.name}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="font-bold text-neutral-700">Brand</label>
+                      <select
+                        value={editingProduct.brandId}
+                        onChange={(e) => setEditingProduct({ ...editingProduct, brandId: Number(e.target.value) })}
+                        className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2"
+                      >
+                        {data.brands.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="font-bold text-neutral-700">MRP (₹)</label>
+                      <input
+                        type="number"
+                        required
+                        value={editingProduct.mrpInr}
+                        onChange={(e) => setEditingProduct({ ...editingProduct, mrpInr: Number(e.target.value) })}
+                        className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-bold text-neutral-700">Selling Price (₹)</label>
+                      <input
+                        type="number"
+                        required
+                        value={editingProduct.sellingPriceInr}
+                        onChange={(e) => setEditingProduct({ ...editingProduct, sellingPriceInr: Number(e.target.value) })}
+                        className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-bold text-neutral-700">Purchase Price (₹)</label>
+                      <input
+                        type="number"
+                        value={editingProduct.purchasePriceInr}
+                        onChange={(e) => setEditingProduct({ ...editingProduct, purchasePriceInr: Number(e.target.value) })}
+                        className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-bold text-neutral-700">HSN Code</label>
+                      <input
+                        value={editingProduct.hsnCode}
+                        onChange={(e) => setEditingProduct({ ...editingProduct, hsnCode: e.target.value })}
+                        className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-bold text-neutral-700">GST %</label>
+                      <input
+                        type="number"
+                        value={editingProduct.gstRate}
+                        onChange={(e) => setEditingProduct({ ...editingProduct, gstRate: Number(e.target.value) })}
+                        className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-bold text-neutral-700">Stock Available</label>
+                      <input
+                        type="number"
+                        value={editingProduct.stockAvailable}
+                        onChange={(e) => setEditingProduct({ ...editingProduct, stockAvailable: Number(e.target.value) })}
+                        className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-bold text-neutral-700">Capacity Spec</label>
+                      <input
+                        value={editingProduct.capacitySpec}
+                        onChange={(e) => setEditingProduct({ ...editingProduct, capacitySpec: e.target.value })}
+                        className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-bold text-neutral-700">Motor Power Spec</label>
+                      <input
+                        value={editingProduct.motorPowerSpec}
+                        onChange={(e) => setEditingProduct({ ...editingProduct, motorPowerSpec: e.target.value })}
+                        className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-bold text-neutral-700">Weight (Kg)</label>
+                      <input
+                        type="number"
+                        value={editingProduct.weightKg}
+                        onChange={(e) => setEditingProduct({ ...editingProduct, weightKg: Number(e.target.value) })}
+                        className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-bold text-neutral-700">Dimensions</label>
+                      <input
+                        value={editingProduct.dimensions}
+                        onChange={(e) => setEditingProduct({ ...editingProduct, dimensions: e.target.value })}
+                        className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-bold text-neutral-700">Warranty Info</label>
+                      <input
+                        value={editingProduct.warrantyInfo}
+                        onChange={(e) => setEditingProduct({ ...editingProduct, warrantyInfo: e.target.value })}
+                        className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-bold text-neutral-700">Video URL (Optional)</label>
+                      <input
+                        value={editingProduct.videoUrl}
+                        onChange={(e) => setEditingProduct({ ...editingProduct, videoUrl: e.target.value })}
+                        placeholder="https://youtube.com/..."
+                        className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 font-mono"
+                      />
+                    </div>
+                    <div className="sm:col-span-3">
+                      <label className="font-bold text-neutral-700">Short Description</label>
+                      <input
+                        value={editingProduct.shortDescription}
+                        onChange={(e) => setEditingProduct({ ...editingProduct, shortDescription: e.target.value })}
+                        className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2"
+                      />
+                    </div>
+                    <div className="sm:col-span-3">
+                      <label className="font-bold text-neutral-700">Full Description</label>
+                      <textarea
+                        rows={3}
+                        value={editingProduct.description}
+                        onChange={(e) => setEditingProduct({ ...editingProduct, description: e.target.value })}
+                        className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Product Images URL & File Upload */}
+                  <div className="rounded-xl border border-amber-200 bg-white p-4 space-y-3">
+                    <div className="font-extrabold text-[#101419] flex items-center gap-1.5">
+                      <ImagePlus className="h-4 w-4 text-[#FF8500]" />
+                      Product Images (URL or Upload)
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <input
+                        value={editProdImgUrl}
+                        onChange={(e) => setEditProdImgUrl(e.target.value)}
+                        placeholder="Paste image URL (https://... or /src/assets/...)"
+                        className="flex-1 min-w-[200px] rounded-lg border border-neutral-300 px-3 py-2 font-mono"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!editProdImgUrl.trim()) return;
+                          setEditingProduct({
+                            ...editingProduct,
+                            images: [...editingProduct.images, editProdImgUrl.trim()],
+                          });
+                          setEditProdImgUrl('');
+                        }}
+                        className="rounded-lg bg-[#101419] px-3.5 py-2 font-bold text-[#FFC107] cursor-pointer"
+                      >
+                        + Add URL
+                      </button>
+                      <label className="inline-flex items-center gap-1.5 rounded-lg border border-[#101419] px-3.5 py-2 font-bold text-[#101419] hover:bg-[#F5F6F8] cursor-pointer">
+                        <Upload className="h-3.5 w-3.5" />
+                        Upload Image
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const f = e.target.files?.[0];
+                            if (!f) return;
+                            const url = await readImageFileAsDataUrl(f);
+                            setEditingProduct({ ...editingProduct, images: [...editingProduct.images, url] });
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                    </div>
+                    <div className="flex flex-wrap gap-3">
+                      {editingProduct.images.map((imgUrl, idx) => (
+                        <div key={`${idx}-${imgUrl.slice(0, 24)}`} className="rounded-lg border border-neutral-200 bg-[#F5F6F8] p-2 w-28 space-y-1.5">
+                          <img src={imgUrl} alt="" className="h-20 w-full rounded object-contain bg-white" />
+                          <div className="flex items-center justify-between gap-1 text-[10px]">
+                            {idx === 0 ? (
+                              <span className="font-bold text-emerald-700">Main</span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const next = [...editingProduct.images];
+                                  const [moved] = next.splice(idx, 1);
+                                  next.unshift(moved);
+                                  setEditingProduct({ ...editingProduct, images: next });
+                                }}
+                                className="font-bold text-[#101419] underline cursor-pointer"
+                              >
+                                Set Main
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditingProduct({
+                                  ...editingProduct,
+                                  images: editingProduct.images.filter((_, i) => i !== idx),
+                                })
+                              }
+                              className="text-red-600 font-bold cursor-pointer"
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Product Variants & Pricing */}
+                  <div className="rounded-xl border border-amber-200 bg-white p-4 space-y-3">
+                    <div className="font-extrabold text-[#101419]">
+                      Product Variants &amp; Variant Pricing ({editingProduct.variants.length})
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
+                      <input
+                        placeholder="Label (e.g. 3 HP)"
+                        value={editProdVar.label}
+                        onChange={(e) => setEditProdVar({ ...editProdVar, label: e.target.value })}
+                        className="rounded border border-neutral-300 px-2.5 py-1.5"
+                      />
+                      <input
+                        placeholder="SKU Suffix"
+                        value={editProdVar.skuSuffix}
+                        onChange={(e) => setEditProdVar({ ...editProdVar, skuSuffix: e.target.value })}
+                        className="rounded border border-neutral-300 px-2.5 py-1.5 font-mono uppercase"
+                      />
+                      <input
+                        placeholder="Capacity"
+                        value={editProdVar.capacity}
+                        onChange={(e) => setEditProdVar({ ...editProdVar, capacity: e.target.value })}
+                        className="rounded border border-neutral-300 px-2.5 py-1.5"
+                      />
+                      <input
+                        type="number"
+                        placeholder="Variant Price ₹"
+                        value={editProdVar.priceInr || editingProduct.sellingPriceInr}
+                        onChange={(e) => setEditProdVar({ ...editProdVar, priceInr: Number(e.target.value) })}
+                        className="rounded border border-neutral-300 px-2.5 py-1.5 font-mono"
+                      />
+                      <input
+                        type="number"
+                        placeholder="Stock"
+                        value={editProdVar.stock}
+                        onChange={(e) => setEditProdVar({ ...editProdVar, stock: Number(e.target.value) })}
+                        className="rounded border border-neutral-300 px-2.5 py-1.5 font-mono"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!editProdVar.label.trim()) return;
+                          const targetPrice = editProdVar.priceInr || editingProduct.sellingPriceInr;
+                          const nextVar: ProductVariant = {
+                            id: `var-${Date.now()}`,
+                            label: editProdVar.label.trim(),
+                            skuSuffix: (editProdVar.skuSuffix || editProdVar.label).trim().toUpperCase().replace(/[^A-Z0-9]+/g, ''),
+                            capacity: editProdVar.capacity.trim() || undefined,
+                            motorPower: editProdVar.motorPower.trim() || undefined,
+                            priceDeltaInr: targetPrice - editingProduct.sellingPriceInr,
+                            stock: Number(editProdVar.stock) || 0,
+                          };
+                          setEditingProduct({ ...editingProduct, variants: [...editingProduct.variants, nextVar] });
+                          setEditProdVar({ label: '', skuSuffix: '', capacity: '', motorPower: '', priceInr: editingProduct.sellingPriceInr, stock: 10 });
+                        }}
+                        className="rounded bg-[#101419] px-3 py-1.5 font-bold text-[#FFC107] cursor-pointer"
+                      >
+                        + Add Variant
+                      </button>
+                    </div>
+                    {editingProduct.variants.length > 0 && (
+                      <div className="space-y-1.5 pt-1">
+                        {editingProduct.variants.map((v, idx) => (
+                          <div key={`${v.id}-${idx}`} className="grid grid-cols-2 sm:grid-cols-6 gap-2 items-center bg-[#F5F6F8] p-2 rounded">
+                            <input
+                              value={v.label}
+                              onChange={(e) => {
+                                const next = [...editingProduct.variants];
+                                next[idx] = { ...v, label: e.target.value };
+                                setEditingProduct({ ...editingProduct, variants: next });
+                              }}
+                              className="rounded border border-neutral-300 bg-white px-2 py-1"
+                            />
+                            <input
+                              value={v.skuSuffix}
+                              onChange={(e) => {
+                                const next = [...editingProduct.variants];
+                                next[idx] = { ...v, skuSuffix: e.target.value };
+                                setEditingProduct({ ...editingProduct, variants: next });
+                              }}
+                              className="rounded border border-neutral-300 bg-white px-2 py-1 font-mono"
+                            />
+                            <input
+                              value={v.capacity || ''}
+                              placeholder="Capacity"
+                              onChange={(e) => {
+                                const next = [...editingProduct.variants];
+                                next[idx] = { ...v, capacity: e.target.value };
+                                setEditingProduct({ ...editingProduct, variants: next });
+                              }}
+                              className="rounded border border-neutral-300 bg-white px-2 py-1"
+                            />
+                            <div className="flex items-center gap-1">
+                              <span className="text-[10px] text-neutral-500">₹</span>
+                              <input
+                                type="number"
+                                value={editingProduct.sellingPriceInr + v.priceDeltaInr}
+                                onChange={(e) => {
+                                  const next = [...editingProduct.variants];
+                                  next[idx] = { ...v, priceDeltaInr: Number(e.target.value) - editingProduct.sellingPriceInr };
+                                  setEditingProduct({ ...editingProduct, variants: next });
+                                }}
+                                className="w-full rounded border border-neutral-300 bg-white px-2 py-1 font-mono"
+                              />
+                            </div>
+                            <input
+                              type="number"
+                              value={v.stock}
+                              onChange={(e) => {
+                                const next = [...editingProduct.variants];
+                                next[idx] = { ...v, stock: Number(e.target.value) };
+                                setEditingProduct({ ...editingProduct, variants: next });
+                              }}
+                              className="rounded border border-neutral-300 bg-white px-2 py-1 font-mono"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditingProduct({
+                                  ...editingProduct,
+                                  variants: editingProduct.variants.filter((_, i) => i !== idx),
+                                })
+                              }
+                              className="text-red-600 font-bold text-left px-2 cursor-pointer"
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Key Specifications */}
+                  <div className="rounded-xl border border-amber-200 bg-white p-4 space-y-2">
+                    <div className="font-extrabold text-[#101419]">Technical Specifications ({editingProduct.specs.length})</div>
+                    <div className="flex gap-2">
+                      <input
+                        placeholder="Spec Name (e.g. Drum Capacity)"
+                        value={editSpecKey}
+                        onChange={(e) => setEditSpecKey(e.target.value)}
+                        className="flex-1 rounded border border-neutral-300 px-2.5 py-1.5"
+                      />
+                      <input
+                        placeholder="Value (e.g. 250 LTR)"
+                        value={editSpecVal}
+                        onChange={(e) => setEditSpecVal(e.target.value)}
+                        className="flex-1 rounded border border-neutral-300 px-2.5 py-1.5"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!editSpecKey.trim() || !editSpecVal.trim()) return;
+                          setEditingProduct({
+                            ...editingProduct,
+                            specs: [...editingProduct.specs, { key: editSpecKey.trim(), value: editSpecVal.trim() }],
+                          });
+                          setEditSpecKey('');
+                          setEditSpecVal('');
+                        }}
+                        className="rounded bg-[#101419] px-3 py-1.5 font-bold text-[#FFC107] cursor-pointer"
+                      >
+                        + Add Spec
+                      </button>
+                    </div>
+                    {editingProduct.specs.map((sp, idx) => (
+                      <div key={`${sp.key}-${idx}`} className="flex gap-2 items-center">
+                        <input
+                          value={sp.key}
+                          onChange={(e) => {
+                            const next = [...editingProduct.specs];
+                            next[idx] = { ...sp, key: e.target.value };
+                            setEditingProduct({ ...editingProduct, specs: next });
+                          }}
+                          className="flex-1 rounded border border-neutral-300 px-2 py-1"
+                        />
+                        <input
+                          value={sp.value}
+                          onChange={(e) => {
+                            const next = [...editingProduct.specs];
+                            next[idx] = { ...sp, value: e.target.value };
+                            setEditingProduct({ ...editingProduct, specs: next });
+                          }}
+                          className="flex-1 rounded border border-neutral-300 px-2 py-1"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingProduct({
+                              ...editingProduct,
+                              specs: editingProduct.specs.filter((_, i) => i !== idx),
+                            })
+                          }
+                          className="text-red-600 p-1 cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Flags & Save */}
+                  <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-amber-200">
+                    <div className="flex flex-wrap gap-4 font-bold text-[#101419]">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={editingProduct.isActive}
+                          onChange={(e) => setEditingProduct({ ...editingProduct, isActive: e.target.checked })}
+                        />
+                        Active / Visible
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={editingProduct.isBestSeller}
+                          onChange={(e) => setEditingProduct({ ...editingProduct, isBestSeller: e.target.checked })}
+                        />
+                        Best Seller
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={editingProduct.isFeatured}
+                          onChange={(e) => setEditingProduct({ ...editingProduct, isFeatured: e.target.checked })}
+                        />
+                        Featured
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={editingProduct.isNewArrival}
+                          onChange={(e) => setEditingProduct({ ...editingProduct, isNewArrival: e.target.checked })}
+                        />
+                        New Arrival
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={editingProduct.isDeal}
+                          onChange={(e) => setEditingProduct({ ...editingProduct, isDeal: e.target.checked })}
+                        />
+                        Deal / Offer
+                      </label>
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditingProduct(null)}
+                        className="rounded-lg border border-neutral-300 bg-white px-4 py-2 font-bold cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        className="rounded-lg bg-[#FFC107] px-5 py-2 font-extrabold text-[#101419] hover:bg-[#E5AC00] cursor-pointer"
+                      >
+                        Save Product Changes
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              )}
 
               {showAddProduct && (
                 <form onSubmit={handleCreateProduct} className="rounded-xl border border-neutral-200 bg-white p-6 space-y-4 text-xs">
@@ -555,8 +1257,14 @@ export function AdminPage({ onOpenDoc, onRefreshStorefront, onSignInGoogle }: Ad
                     <input required placeholder="SKU *" value={newProd.sku} onChange={(e) => setNewProd({ ...newProd, sku: e.target.value })} className="rounded-lg border border-neutral-300 px-3 py-2 font-mono uppercase" />
                     <input required placeholder="Model Number *" value={newProd.modelNumber} onChange={(e) => setNewProd({ ...newProd, modelNumber: e.target.value })} className="rounded-lg border border-neutral-300 px-3 py-2 font-mono" />
                     <input required placeholder="Product Name *" value={newProd.name} onChange={(e) => setNewProd({ ...newProd, name: e.target.value })} className="rounded-lg border border-neutral-300 px-3 py-2" />
-                    <select value={newProd.categoryId} onChange={(e) => setNewProd({ ...newProd, categoryId: Number(e.target.value) })} className="rounded-lg border border-neutral-300 px-3 py-2">
+                    <select value={newProd.categoryId} onChange={(e) => setNewProd({ ...newProd, categoryId: Number(e.target.value), subcategorySlug: '' })} className="rounded-lg border border-neutral-300 px-3 py-2">
                       {data.categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                    </select>
+                    <select value={newProd.subcategorySlug} onChange={(e) => setNewProd({ ...newProd, subcategorySlug: e.target.value })} className="rounded-lg border border-neutral-300 px-3 py-2">
+                      <option value="">-- Subcategory (Optional) --</option>
+                      {(data.categories.find((c) => c.id === newProd.categoryId)?.subcategories || []).map((s) => (
+                        <option key={s.slug} value={s.slug}>{s.name}</option>
+                      ))}
                     </select>
                     <select value={newProd.brandId} onChange={(e) => setNewProd({ ...newProd, brandId: Number(e.target.value) })} className="rounded-lg border border-neutral-300 px-3 py-2">
                       {data.brands.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
@@ -567,72 +1275,224 @@ export function AdminPage({ onOpenDoc, onRefreshStorefront, onSignInGoogle }: Ad
                     <input type="number" placeholder="Purchase Price INR" value={newProd.purchasePriceInr} onChange={(e) => setNewProd({ ...newProd, purchasePriceInr: Number(e.target.value) })} className="rounded-lg border border-neutral-300 px-3 py-2 font-mono" />
                     <input placeholder="Capacity (e.g. 2 Ton)" value={newProd.capacitySpec} onChange={(e) => setNewProd({ ...newProd, capacitySpec: e.target.value })} className="rounded-lg border border-neutral-300 px-3 py-2" />
                     <input placeholder="Motor Power (e.g. 2 HP)" value={newProd.motorPowerSpec} onChange={(e) => setNewProd({ ...newProd, motorPowerSpec: e.target.value })} className="rounded-lg border border-neutral-300 px-3 py-2" />
+                    <input type="number" placeholder="GST %" value={newProd.gstRate} onChange={(e) => setNewProd({ ...newProd, gstRate: Number(e.target.value) })} className="rounded-lg border border-neutral-300 px-3 py-2 font-mono" />
                     <input type="number" placeholder="Initial Stock" value={newProd.stockAvailable} onChange={(e) => setNewProd({ ...newProd, stockAvailable: Number(e.target.value) })} className="rounded-lg border border-neutral-300 px-3 py-2 font-mono" />
+                    <input placeholder="Warranty Info" value={newProd.warrantyInfo} onChange={(e) => setNewProd({ ...newProd, warrantyInfo: e.target.value })} className="rounded-lg border border-neutral-300 px-3 py-2" />
                   </div>
                   <input placeholder="Short Description" value={newProd.shortDescription} onChange={(e) => setNewProd({ ...newProd, shortDescription: e.target.value })} className="w-full rounded-lg border border-neutral-300 px-3 py-2" />
-                  <button type="submit" className="rounded-lg bg-[#101419] px-5 py-2.5 font-bold text-[#FFC107] cursor-pointer">
+                  <textarea rows={2} placeholder="Full Description" value={newProd.description} onChange={(e) => setNewProd({ ...newProd, description: e.target.value })} className="w-full rounded-lg border border-neutral-300 px-3 py-2" />
+
+                  {/* Images for New Product */}
+                  <div className="rounded-lg border border-neutral-200 bg-[#F5F6F8] p-3 space-y-2">
+                    <div className="font-bold text-[#101419]">Product Images (URL or Upload)</div>
+                    <div className="flex flex-wrap gap-2">
+                      <input
+                        value={newProdImgUrl}
+                        onChange={(e) => setNewProdImgUrl(e.target.value)}
+                        placeholder="Paste image URL (https://...)"
+                        className="flex-1 min-w-[200px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 font-mono"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!newProdImgUrl.trim()) return;
+                          setNewProd({ ...newProd, images: [...newProd.images, newProdImgUrl.trim()] });
+                          setNewProdImgUrl('');
+                        }}
+                        className="rounded-lg bg-[#101419] px-3 py-1.5 font-bold text-[#FFC107] cursor-pointer"
+                      >
+                        + Add Image URL
+                      </button>
+                      <label className="inline-flex items-center gap-1 rounded-lg border border-[#101419] bg-white px-3 py-1.5 font-bold cursor-pointer">
+                        <Upload className="h-3.5 w-3.5" />
+                        Upload
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const f = e.target.files?.[0];
+                            if (!f) return;
+                            const url = await readImageFileAsDataUrl(f);
+                            setNewProd({ ...newProd, images: [...newProd.images, url] });
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                    </div>
+                    {newProd.images.length > 0 && (
+                      <div className="flex flex-wrap gap-2">
+                        {newProd.images.map((u, idx) => (
+                          <div key={idx} className="relative rounded border border-neutral-300 bg-white p-1">
+                            <img src={u} alt="" className="h-14 w-14 object-contain" />
+                            <button
+                              type="button"
+                              onClick={() => setNewProd({ ...newProd, images: newProd.images.filter((_, i) => i !== idx) })}
+                              className="block w-full text-[10px] text-red-600 font-bold cursor-pointer"
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Variants & Price for New Product */}
+                  <div className="rounded-lg border border-neutral-200 bg-[#F5F6F8] p-3 space-y-2">
+                    <div className="font-bold text-[#101419]">Variants &amp; Prices (Optional)</div>
+                    <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
+                      <input placeholder="Label (e.g. 250L)" value={newProdVar.label} onChange={(e) => setNewProdVar({ ...newProdVar, label: e.target.value })} className="rounded border border-neutral-300 bg-white px-2 py-1.5" />
+                      <input placeholder="SKU Suffix" value={newProdVar.skuSuffix} onChange={(e) => setNewProdVar({ ...newProdVar, skuSuffix: e.target.value })} className="rounded border border-neutral-300 bg-white px-2 py-1.5 font-mono uppercase" />
+                      <input placeholder="Capacity" value={newProdVar.capacity} onChange={(e) => setNewProdVar({ ...newProdVar, capacity: e.target.value })} className="rounded border border-neutral-300 bg-white px-2 py-1.5" />
+                      <input type="number" placeholder="Price ₹" value={newProdVar.priceInr} onChange={(e) => setNewProdVar({ ...newProdVar, priceInr: Number(e.target.value) })} className="rounded border border-neutral-300 bg-white px-2 py-1.5 font-mono" />
+                      <input type="number" placeholder="Stock" value={newProdVar.stock} onChange={(e) => setNewProdVar({ ...newProdVar, stock: Number(e.target.value) })} className="rounded border border-neutral-300 bg-white px-2 py-1.5 font-mono" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!newProdVar.label.trim()) return;
+                          const nextVar: ProductVariant = {
+                            id: `var-${Date.now()}`,
+                            label: newProdVar.label.trim(),
+                            skuSuffix: (newProdVar.skuSuffix || newProdVar.label).trim().toUpperCase().replace(/[^A-Z0-9]+/g, ''),
+                            capacity: newProdVar.capacity.trim() || undefined,
+                            priceDeltaInr: (Number(newProdVar.priceInr) || newProd.sellingPriceInr) - newProd.sellingPriceInr,
+                            stock: Number(newProdVar.stock) || 0,
+                          };
+                          setNewProd({ ...newProd, variants: [...newProd.variants, nextVar] });
+                          setNewProdVar({ label: '', skuSuffix: '', capacity: '', motorPower: '', priceInr: newProd.sellingPriceInr, stock: 10 });
+                        }}
+                        className="rounded bg-[#101419] px-2.5 py-1.5 font-bold text-[#FFC107] cursor-pointer"
+                      >
+                        + Variant
+                      </button>
+                    </div>
+                    {newProd.variants.map((v, idx) => (
+                      <div key={idx} className="flex items-center justify-between rounded bg-white px-3 py-1.5 border border-neutral-200">
+                        <span>
+                          <strong>{v.label}</strong> ({v.skuSuffix}) · {formatINR(newProd.sellingPriceInr + v.priceDeltaInr)} · Stock {v.stock}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setNewProd({ ...newProd, variants: newProd.variants.filter((_, i) => i !== idx) })}
+                          className="text-red-600 font-bold cursor-pointer"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap gap-4 font-bold text-[#101419]">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input type="checkbox" checked={newProd.isBestSeller} onChange={(e) => setNewProd({ ...newProd, isBestSeller: e.target.checked })} />
+                      Best Seller
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input type="checkbox" checked={newProd.isFeatured} onChange={(e) => setNewProd({ ...newProd, isFeatured: e.target.checked })} />
+                      Featured
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input type="checkbox" checked={newProd.isNewArrival} onChange={(e) => setNewProd({ ...newProd, isNewArrival: e.target.checked })} />
+                      New Arrival
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input type="checkbox" checked={newProd.isDeal} onChange={(e) => setNewProd({ ...newProd, isDeal: e.target.checked })} />
+                      Deal / Offer
+                    </label>
+                  </div>
+
+                  <button type="submit" className="rounded-lg bg-[#FFC107] px-5 py-2.5 font-extrabold text-[#101419] hover:bg-[#E5AC00] cursor-pointer">
                     Save Product
                   </button>
                 </form>
               )}
 
-              {/* Product List with Inline Price/Stock Edit */}
+              {/* Product List with Full Edit, Duplicate & Delete */}
               <div className="rounded-xl border border-neutral-200 bg-white overflow-x-auto">
                 <table className="w-full text-xs border-collapse">
                   <thead>
                     <tr className="bg-[#F5F6F8] border-b border-neutral-200">
+                      <th className="p-3 text-left">Product</th>
                       <th className="p-3 text-left">SKU</th>
-                      <th className="p-3 text-left">Product Name</th>
                       <th className="p-3 text-right">Selling (INR)</th>
+                      <th className="p-3 text-right">Variants</th>
                       <th className="p-3 text-right">Stock</th>
                       <th className="p-3 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-neutral-200">
-                    {data.products.map((p) => (
-                      <tr key={p.id} className={!p.isActive ? 'opacity-50' : ''}>
-                        <td className="p-3 font-mono font-bold">{p.sku}</td>
-                        <td className="p-3">
-                          <div className="font-bold text-[#101419]">{p.name}</div>
-                          <div className="text-neutral-500 font-mono">HSN {p.hsnCode} · GST {p.gstRate}%</div>
-                        </td>
-                        <td className="p-3 text-right font-mono">{formatINR(p.sellingPriceInr)}</td>
-                        <td className="p-3 text-right font-mono">{p.stockAvailable}</td>
-                        <td className="p-3 text-right space-x-2 whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => handleQuickProductUpdate(p.id, p.sellingPriceInr + 500, p.stockAvailable + 5)}
-                            className="rounded border border-neutral-300 px-2 py-1 font-bold hover:bg-[#F5F6F8] cursor-pointer"
-                            title="Quick +5 stock & +500 INR test"
-                          >
-                            +5 Stock
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDuplicateProduct(p.id)}
-                            aria-label="Duplicate"
-                            className="p-1.5 text-neutral-600 hover:text-[#101419] cursor-pointer"
-                          >
-                            <Copy className="h-3.5 w-3.5 inline" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteProduct(p.id)}
-                            aria-label="Archive"
-                            className="p-1.5 text-neutral-500 hover:text-red-600 cursor-pointer"
-                          >
-                            <Trash2 className="h-3.5 w-3.5 inline" />
-                          </button>
+                    {data.products.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="p-8 text-center text-neutral-500">
+                          No products in catalog. Click <strong>Add New Product</strong> or import via CSV below.
                         </td>
                       </tr>
-                    ))}
+                    ) : (
+                      data.products.map((p) => (
+                        <tr key={p.id} className={!p.isActive ? 'opacity-50' : ''}>
+                          <td className="p-3">
+                            <div className="flex items-center gap-3">
+                              <img
+                                src={p.images[0] || '/src/assets/images/cat_power_tools_1797526951614.jpg'}
+                                alt={p.name}
+                                className="h-10 w-10 rounded object-contain bg-[#F5F6F8] border border-neutral-200 shrink-0"
+                              />
+                              <div>
+                                <div className="font-bold text-[#101419]">{p.name}</div>
+                                <div className="text-neutral-500 font-mono">
+                                  HSN {p.hsnCode} · GST {p.gstRate}% {!p.isActive ? '· HIDDEN' : ''}
+                                </div>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="p-3 font-mono font-bold">{p.sku}</td>
+                          <td className="p-3 text-right font-mono">{formatINR(p.sellingPriceInr)}</td>
+                          <td className="p-3 text-right font-mono">{p.variants.length}</td>
+                          <td className="p-3 text-right font-mono">{p.stockAvailable}</td>
+                          <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingProduct(p);
+                                setShowAddProduct(false);
+                                setEditProdImgUrl('');
+                                setEditProdVar({ label: '', skuSuffix: '', capacity: '', motorPower: '', priceInr: p.sellingPriceInr, stock: 10 });
+                              }}
+                              className="inline-flex items-center gap-1 rounded border border-neutral-300 bg-white px-2.5 py-1 font-bold text-[#101419] hover:border-[#FFC107] hover:bg-[#FFFBEB] cursor-pointer"
+                            >
+                              <Pencil className="h-3 w-3" />
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDuplicateProduct(p.id)}
+                              aria-label="Duplicate"
+                              title="Duplicate product"
+                              className="p-1.5 text-neutral-600 hover:text-[#101419] cursor-pointer"
+                            >
+                              <Copy className="h-3.5 w-3.5 inline" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteProduct(p.id, true)}
+                              aria-label="Delete"
+                              title="Delete product permanently"
+                              className="p-1.5 text-neutral-500 hover:text-red-600 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5 inline" />
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>
 
               {/* Bulk CSV Import */}
               <div className="rounded-xl border border-neutral-200 bg-white p-6 space-y-3 text-xs">
-                <h3 className="text-sm font-extrabold text-[#101419]">Bulk Product Listing & Inventory via CSV</h3>
+                <h3 className="text-sm font-extrabold text-[#101419]">Bulk Product Listing &amp; Inventory via CSV</h3>
                 <textarea
                   rows={4}
                   value={csvText}
@@ -746,12 +1606,30 @@ export function AdminPage({ onOpenDoc, onRefreshStorefront, onSignInGoogle }: Ad
                           />
                         </div>
                         <div className="sm:col-span-2">
-                          <label className="font-bold text-neutral-700">Image URL</label>
-                          <input
-                            value={editingCategory.imageUrl}
-                            onChange={(e) => setEditingCategory({ ...editingCategory, imageUrl: e.target.value })}
-                            className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 font-mono"
-                          />
+                          <label className="font-bold text-neutral-700">Category Image URL or Upload</label>
+                          <div className="mt-1 flex gap-2">
+                            <input
+                              value={editingCategory.imageUrl}
+                              onChange={(e) => setEditingCategory({ ...editingCategory, imageUrl: e.target.value })}
+                              className="flex-1 rounded-lg border border-neutral-300 bg-white px-3 py-2 font-mono"
+                            />
+                            <label className="inline-flex items-center gap-1 rounded-lg border border-neutral-300 bg-white px-3 py-2 font-bold cursor-pointer">
+                              <Upload className="h-3.5 w-3.5" />
+                              Upload
+                              <input
+                                type="file"
+                                accept="image/*"
+                                className="hidden"
+                                onChange={async (e) => {
+                                  const f = e.target.files?.[0];
+                                  if (!f) return;
+                                  const url = await readImageFileAsDataUrl(f);
+                                  setEditingCategory({ ...editingCategory, imageUrl: url });
+                                  e.target.value = '';
+                                }}
+                              />
+                            </label>
+                          </div>
                         </div>
                         <div className="sm:col-span-2">
                           <label className="font-bold text-neutral-700">Description</label>
@@ -764,18 +1642,39 @@ export function AdminPage({ onOpenDoc, onRefreshStorefront, onSignInGoogle }: Ad
                         </div>
                       </div>
 
-                      {/* Subcategories Editor */}
+                      {/* Subcategories Editor with Images */}
                       <div className="space-y-2 border-t border-amber-200 pt-3">
                         <div className="font-bold text-[#101419]">
-                          Subcategories ({editingCategory.subcategories.length})
+                          Subcategories &amp; Images ({editingCategory.subcategories.length})
                         </div>
-                        <div className="flex gap-2">
+                        <div className="flex flex-wrap gap-2">
                           <input
                             value={newSubcatName}
                             onChange={(e) => setNewSubcatName(e.target.value)}
                             placeholder="Add Subcategory Name..."
-                            className="flex-1 rounded-lg border border-neutral-300 bg-white px-3 py-1.5"
+                            className="flex-1 min-w-[130px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5"
                           />
+                          <input
+                            value={newSubcatImgUrl}
+                            onChange={(e) => setNewSubcatImgUrl(e.target.value)}
+                            placeholder="Image URL (optional)"
+                            className="flex-1 min-w-[140px] rounded-lg border border-neutral-300 bg-white px-3 py-1.5 font-mono"
+                          />
+                          <label className="inline-flex items-center gap-1 rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 font-bold cursor-pointer">
+                            <Upload className="h-3.5 w-3.5" />
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={async (e) => {
+                                const f = e.target.files?.[0];
+                                if (!f) return;
+                                const url = await readImageFileAsDataUrl(f);
+                                setNewSubcatImgUrl(url);
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
                           <button
                             type="button"
                             onClick={() => {
@@ -787,49 +1686,94 @@ export function AdminPage({ onOpenDoc, onRefreshStorefront, onSignInGoogle }: Ad
                                 .replace(/(^-|-$)/g, '');
                               setEditingCategory({
                                 ...editingCategory,
-                                subcategories: [...editingCategory.subcategories, { name: newSubcatName.trim(), slug }],
+                                subcategories: [
+                                  ...editingCategory.subcategories,
+                                  {
+                                    name: newSubcatName.trim(),
+                                    slug,
+                                    ...(newSubcatImgUrl.trim() ? { imageUrl: newSubcatImgUrl.trim() } : {}),
+                                  },
+                                ],
                               });
                               setNewSubcatName('');
+                              setNewSubcatImgUrl('');
                             }}
                             className="rounded-lg bg-[#101419] px-3 py-1.5 font-bold text-[#FFC107] cursor-pointer"
                           >
                             + Add
                           </button>
                         </div>
-                        <div className="max-h-44 overflow-y-auto space-y-1.5">
+                        <div className="max-h-60 overflow-y-auto space-y-2">
                           {editingCategory.subcategories.map((sub, idx) => (
-                            <div key={`${sub.slug}-${idx}`} className="flex items-center gap-2">
-                              <input
-                                value={sub.name}
-                                onChange={(e) => {
-                                  const next = [...editingCategory.subcategories];
-                                  next[idx] = { ...sub, name: e.target.value };
-                                  setEditingCategory({ ...editingCategory, subcategories: next });
-                                }}
-                                className="flex-1 rounded border border-neutral-300 bg-white px-2 py-1"
-                              />
-                              <input
-                                value={sub.slug}
-                                onChange={(e) => {
-                                  const next = [...editingCategory.subcategories];
-                                  next[idx] = { ...sub, slug: e.target.value };
-                                  setEditingCategory({ ...editingCategory, subcategories: next });
-                                }}
-                                className="w-32 rounded border border-neutral-300 bg-white px-2 py-1 font-mono"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingCategory({
-                                    ...editingCategory,
-                                    subcategories: editingCategory.subcategories.filter((_, i) => i !== idx),
-                                  });
-                                }}
-                                className="rounded p-1 text-red-600 hover:bg-red-50 cursor-pointer"
-                                title="Remove subcategory"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
+                            <div key={`${sub.slug}-${idx}`} className="rounded border border-neutral-200 bg-white p-2 space-y-1.5">
+                              <div className="flex items-center gap-2">
+                                <img
+                                  src={sub.imageUrl || editingCategory.imageUrl}
+                                  alt={sub.name}
+                                  className="h-8 w-8 rounded object-cover border border-neutral-200 shrink-0"
+                                />
+                                <input
+                                  value={sub.name}
+                                  onChange={(e) => {
+                                    const next = [...editingCategory.subcategories];
+                                    next[idx] = { ...sub, name: e.target.value };
+                                    setEditingCategory({ ...editingCategory, subcategories: next });
+                                  }}
+                                  className="flex-1 rounded border border-neutral-300 bg-white px-2 py-1"
+                                />
+                                <input
+                                  value={sub.slug}
+                                  onChange={(e) => {
+                                    const next = [...editingCategory.subcategories];
+                                    next[idx] = { ...sub, slug: e.target.value };
+                                    setEditingCategory({ ...editingCategory, subcategories: next });
+                                  }}
+                                  className="w-28 rounded border border-neutral-300 bg-white px-2 py-1 font-mono"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingCategory({
+                                      ...editingCategory,
+                                      subcategories: editingCategory.subcategories.filter((_, i) => i !== idx),
+                                    });
+                                  }}
+                                  className="rounded p-1 text-red-600 hover:bg-red-50 cursor-pointer"
+                                  title="Remove subcategory"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <input
+                                  value={sub.imageUrl || ''}
+                                  placeholder="Subcategory image URL..."
+                                  onChange={(e) => {
+                                    const next = [...editingCategory.subcategories];
+                                    next[idx] = { ...sub, imageUrl: e.target.value };
+                                    setEditingCategory({ ...editingCategory, subcategories: next });
+                                  }}
+                                  className="flex-1 rounded border border-neutral-300 bg-[#F5F6F8] px-2 py-1 font-mono text-[11px]"
+                                />
+                                <label className="inline-flex items-center gap-1 rounded border border-neutral-300 px-2 py-1 text-[11px] font-bold cursor-pointer hover:bg-[#F5F6F8]">
+                                  <Upload className="h-3 w-3" />
+                                  Upload
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    className="hidden"
+                                    onChange={async (e) => {
+                                      const f = e.target.files?.[0];
+                                      if (!f) return;
+                                      const url = await readImageFileAsDataUrl(f);
+                                      const next = [...editingCategory.subcategories];
+                                      next[idx] = { ...sub, imageUrl: url };
+                                      setEditingCategory({ ...editingCategory, subcategories: next });
+                                      e.target.value = '';
+                                    }}
+                                  />
+                                </label>
+                              </div>
                             </div>
                           ))}
                         </div>
