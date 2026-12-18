@@ -1,0 +1,1191 @@
+import { useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  BarChart3,
+  Boxes,
+  Copy,
+  Download,
+  FileSpreadsheet,
+  FolderTree,
+  LayoutDashboard,
+  Lock,
+  MessageSquare,
+  Package,
+  Plus,
+  Settings,
+  ShieldCheck,
+  Tag,
+  Trash2,
+  Truck,
+  Users,
+} from 'lucide-react';
+import type {
+  Banner,
+  Brand,
+  Category,
+  CmsPage,
+  Coupon,
+  Order,
+  Product,
+  Quotation,
+  Review,
+  SiteSettings,
+  SupportTicket,
+  UserProfile,
+} from '../types.ts';
+import { authFetch, setInMemoryAdminToken } from '../lib/firebase.ts';
+import { formatINR } from '../utils/format.ts';
+
+interface AdminDashboardData {
+  kpis: {
+    totalSales: number;
+    totalOrders: number;
+    pendingOrders: number;
+    deliveredOrders: number;
+    returnOrders: number;
+    totalRevenue: number;
+    grossProfit: number;
+    lowStockCount: number;
+    paidOnlineRevenue: number;
+    codPendingAmount: number;
+    codSettledAmount: number;
+  };
+  orders: Order[];
+  products: Product[];
+  categories: Category[];
+  brands: Brand[];
+  quotations: Quotation[];
+  coupons: Coupon[];
+  banners: Banner[];
+  cmsPages: CmsPage[];
+  reviews: Review[];
+  tickets: SupportTicket[];
+  users: UserProfile[];
+  stockAdjustments: Array<{ id: number; sku: string; delta: number; reason: string; warehouse: string; performedBy: string; createdAt: string }>;
+  auditLogs: Array<{ id: number; actorEmail: string; action: string; entityType: string; entityId: string; details: string; createdAt: string }>;
+  settings: SiteSettings;
+  integrations: { razorpayConfigured: boolean; delhiveryConfigured: boolean };
+}
+
+interface AdminPageProps {
+  onOpenDoc: (type: 'invoice' | 'packing_slip' | 'shipping_label' | 'quotation', order?: Order, quotation?: Quotation) => void;
+  onRefreshStorefront: () => void;
+  onSignInGoogle: () => void;
+}
+
+type AdminSection =
+  | 'overview'
+  | 'products'
+  | 'categories'
+  | 'orders'
+  | 'inventory'
+  | 'quotations'
+  | 'marketing'
+  | 'customers'
+  | 'reviews_tickets'
+  | 'settings';
+
+export function AdminPage({ onOpenDoc, onRefreshStorefront, onSignInGoogle }: AdminPageProps) {
+  const [authStatus, setAuthStatus] = useState<{
+    checked: boolean;
+    isAdmin: boolean;
+    needsFirstRunClaim: boolean;
+    email: string | null;
+  }>({ checked: false, isAdmin: false, needsFirstRunClaim: false, email: null });
+
+  const [passcodeInput, setPasscodeInput] = useState('');
+  const [authError, setAuthError] = useState('');
+  const [section, setSection] = useState<AdminSection>('overview');
+  const [data, setData] = useState<AdminDashboardData | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [toast, setToast] = useState('');
+
+  // Product Form State
+  const [showAddProduct, setShowAddProduct] = useState(false);
+  const [newProd, setNewProd] = useState({
+    sku: '',
+    modelNumber: '',
+    name: '',
+    categoryId: 1,
+    brandId: 1,
+    mrpInr: 12000,
+    sellingPriceInr: 9500,
+    purchasePriceInr: 7200,
+    gstRate: 18,
+    hsnCode: '8467',
+    stockAvailable: 15,
+    capacitySpec: '',
+    motorPowerSpec: '',
+    shortDescription: '',
+    seoTitle: '',
+  });
+
+  // Bulk CSV State
+  const [csvText, setCsvText] = useState('sku,model,name,categorySlug,brandSlug,mrp,sellingPrice,purchasePrice,gstRate,hsnCode,stock,capacity,motorPower\nMCZ-PT-9901,M99,Machinzo 125mm Cordless Grinder,power-tools,machinzo-pro,9500,7490,5600,18,84672900,22,125mm,18V Brushless');
+
+  // Category & Brand creation
+  const [newCatName, setNewCatName] = useState('');
+  const [newBrandName, setNewBrandName] = useState('');
+
+  // Inventory adjustment
+  const [adjProdId, setAdjProdId] = useState<number>(1);
+  const [adjDelta, setAdjDelta] = useState<number>(5);
+  const [adjField, setAdjField] = useState<'available' | 'incoming' | 'damaged'>('available');
+  const [adjWarehouse, setAdjWarehouse] = useState('Bhiwandi Hub, MH');
+  const [adjReason, setAdjReason] = useState('Physical cycle count');
+
+  // Order filter
+  const [orderStatusFilter, setOrderStatusFilter] = useState('all');
+
+  // Quotation editor
+  const [editingQuote, setEditingQuote] = useState<Quotation | null>(null);
+  const [quoteUnitPrice, setQuoteUnitPrice] = useState(25000);
+
+  // Coupon form
+  const [couponCode, setCouponCode] = useState('');
+  const [couponDiscount, setCouponDiscount] = useState(10);
+  const [couponType, setCouponType] = useState<'percent' | 'flat'>('percent');
+
+  // Settings form
+  const [settingsDraft, setSettingsDraft] = useState<SiteSettings | null>(null);
+
+  const notify = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(''), 3500);
+  };
+
+  const checkAdminAccess = async () => {
+    try {
+      let headers: Record<string, string> = {};
+      try {
+        const res = await authFetch('/api/admin/auth-status');
+        if (res.ok) {
+          const d = await res.json();
+          setAuthStatus({ checked: true, ...d });
+          if (d.isAdmin) loadDashboard();
+          return;
+        }
+      } catch {
+        // user not signed in yet, fetch unauthenticated status
+      }
+      const res = await fetch('/api/admin/auth-status', { headers });
+      const d = await res.json();
+      setAuthStatus({ checked: true, ...d });
+    } catch {
+      setAuthStatus({ checked: true, isAdmin: false, needsFirstRunClaim: false, email: null });
+    }
+  };
+
+  const loadDashboard = async () => {
+    setLoading(true);
+    try {
+      const res = await authFetch('/api/admin/dashboard');
+      if (res.ok) {
+        const d = (await res.json()) as AdminDashboardData;
+        setData(d);
+        setSettingsDraft(d.settings);
+        if (d.products[0]) setAdjProdId(d.products[0].id);
+        if (d.categories[0]) setNewProd((p) => ({ ...p, categoryId: d.categories[0].id }));
+        if (d.brands[0]) setNewProd((p) => ({ ...p, brandId: d.brands[0].id }));
+      }
+    } catch {
+      // silent
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    checkAdminAccess();
+  }, []);
+
+  const handlePasscodeSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    const endpoint = authStatus.needsFirstRunClaim ? '/api/admin/claim' : '/api/admin/login';
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ passcode: passcodeInput }),
+      });
+      const d = await res.json();
+      if (!res.ok) {
+        setAuthError(d.error || 'Authentication failed.');
+        return;
+      }
+      setInMemoryAdminToken(d.token);
+      setPasscodeInput('');
+      setAuthStatus({ checked: true, isAdmin: true, needsFirstRunClaim: false, email: 'admin@machinzo.local' });
+      loadDashboard();
+    } catch {
+      setAuthError('Network error during admin authentication.');
+    }
+  };
+
+  if (!authStatus.checked) {
+    return <div className="p-12 text-center text-sm text-neutral-600">Checking admin authorization...</div>;
+  }
+
+  if (!authStatus.isAdmin) {
+    return (
+      <div className="bg-[#F5F6F8] min-h-screen py-14">
+        <div className="mx-auto max-w-md px-4">
+          <div className="rounded-2xl border border-neutral-200 bg-white p-8 space-y-5 shadow-sm">
+            <div className="flex items-center gap-3">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#101419] text-[#FFC107]">
+                <Lock className="h-5 w-5" />
+              </div>
+              <div>
+                <h1 className="text-lg font-extrabold text-[#101419]">
+                  {authStatus.needsFirstRunClaim ? 'Claim Machinzo Admin Access' : 'Machinzo Admin Console'}
+                </h1>
+                <p className="text-xs text-neutral-500">Server-verified Role-Based Access Control</p>
+              </div>
+            </div>
+
+            {authStatus.needsFirstRunClaim && (
+              <p className="rounded-lg bg-[#F5F6F8] p-3 text-xs text-neutral-700 leading-relaxed">
+                No server admin passcode is configured yet. Create your first-run admin passcode below (stored hashed with scrypt in PostgreSQL) or sign in with your owner Google account.
+              </p>
+            )}
+
+            <form onSubmit={handlePasscodeSubmit} className="space-y-3 text-xs">
+              <label className="font-bold text-neutral-700 block">
+                {authStatus.needsFirstRunClaim ? 'Set Admin Passcode (min 6 chars)' : 'Enter Admin Passcode'}
+              </label>
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={passcodeInput}
+                onChange={(e) => setPasscodeInput(e.target.value)}
+                placeholder="Enter admin passcode..."
+                className="w-full rounded-lg border border-neutral-300 px-3 py-2.5 text-sm"
+              />
+              {authError && <p className="font-semibold text-red-600">{authError}</p>}
+              <button
+                type="submit"
+                className="w-full rounded-lg bg-[#FFC107] py-3 text-xs font-extrabold text-[#101419] hover:bg-[#E5AC00] cursor-pointer"
+              >
+                {authStatus.needsFirstRunClaim ? 'Claim & Open Admin Console' : 'Unlock Admin Console'}
+              </button>
+            </form>
+
+            <div className="border-t border-neutral-200 pt-4 text-center space-y-2">
+              <p className="text-[11px] text-neutral-500">Or sign in with an authorized Admin Google account:</p>
+              <button
+                type="button"
+                onClick={async () => {
+                  await onSignInGoogle();
+                  setTimeout(checkAdminAccess, 600);
+                }}
+                className="w-full rounded-lg bg-[#101419] py-2.5 text-xs font-bold text-white cursor-pointer"
+              >
+                Sign In with Google
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const handleCreateProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await authFetch('/api/admin/products', { method: 'POST', body: JSON.stringify(newProd) });
+    if (res.ok) {
+      setShowAddProduct(false);
+      notify('Product added to catalog.');
+      await loadDashboard();
+      onRefreshStorefront();
+    } else {
+      const err = await res.json();
+      notify(err.error || 'Failed to add product.');
+    }
+  };
+
+  const handleBulkCsvImport = async () => {
+    const res = await authFetch('/api/admin/products/bulk-csv', {
+      method: 'POST',
+      body: JSON.stringify({ csvText }),
+    });
+    const d = await res.json();
+    if (res.ok) {
+      notify(`Imported / updated ${d.imported} SKUs.`);
+      await loadDashboard();
+      onRefreshStorefront();
+    } else {
+      notify(d.error || 'CSV import failed.');
+    }
+  };
+
+  const handleDuplicateProduct = async (id: number) => {
+    const res = await authFetch(`/api/admin/products/${id}/duplicate`, { method: 'POST' });
+    if (res.ok) {
+      notify('Product duplicated.');
+      await loadDashboard();
+      onRefreshStorefront();
+    }
+  };
+
+  const handleDeleteProduct = async (id: number) => {
+    const res = await authFetch(`/api/admin/products/${id}`, { method: 'DELETE' });
+    if (res.ok) {
+      notify('Product archived.');
+      await loadDashboard();
+      onRefreshStorefront();
+    }
+  };
+
+  const handleQuickProductUpdate = async (id: number, sellingPriceInr: number, stockAvailable: number) => {
+    const res = await authFetch('/api/admin/products/bulk-update', {
+      method: 'POST',
+      body: JSON.stringify({ updates: [{ id, sellingPriceInr, stockAvailable }] }),
+    });
+    if (res.ok) {
+      notify('Price & stock updated.');
+      await loadDashboard();
+      onRefreshStorefront();
+    }
+  };
+
+  const handleOrderUpdate = async (id: number, patch: Record<string, string>) => {
+    const res = await authFetch(`/api/admin/orders/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    });
+    if (res.ok) {
+      notify('Order updated.');
+      await loadDashboard();
+    }
+  };
+
+  const handleDispatchOrder = async (id: number, courierPartner: string) => {
+    const res = await authFetch(`/api/admin/orders/${id}/dispatch`, {
+      method: 'POST',
+      body: JSON.stringify({ courierPartner }),
+    });
+    const d = await res.json();
+    if (res.ok) {
+      notify(`Dispatched! AWB: ${d.shipment.awbNumber}`);
+      await loadDashboard();
+    }
+  };
+
+  const handleStockAdjustment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await authFetch('/api/admin/inventory/adjust', {
+      method: 'POST',
+      body: JSON.stringify({
+        productId: adjProdId,
+        delta: adjDelta,
+        field: adjField,
+        warehouse: adjWarehouse,
+        reason: adjReason,
+      }),
+    });
+    if (res.ok) {
+      notify('Stock level adjusted.');
+      await loadDashboard();
+      onRefreshStorefront();
+    }
+  };
+
+  const handleExportReport = async (type: 'sales' | 'inventory') => {
+    const res = await authFetch(`/api/admin/reports/export?type=${type}`);
+    if (res.ok) {
+      const text = await res.text();
+      const blob = new Blob([text], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `machinzo-${type}-report.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+  };
+
+  const navItems: Array<{ id: AdminSection; label: string; icon: typeof LayoutDashboard }> = [
+    { id: 'overview', label: 'Dashboard & Reports', icon: BarChart3 },
+    { id: 'products', label: 'Products & Bulk CSV', icon: Package },
+    { id: 'categories', label: 'Categories & Brands', icon: FolderTree },
+    { id: 'orders', label: 'Orders & Dispatch', icon: Truck },
+    { id: 'inventory', label: 'Inventory & Stock', icon: Boxes },
+    { id: 'quotations', label: 'B2B Quotations', icon: FileSpreadsheet },
+    { id: 'marketing', label: 'Coupons, Banners & CMS', icon: Tag },
+    { id: 'customers', label: 'Customers & RBAC', icon: Users },
+    { id: 'reviews_tickets', label: 'Reviews & Tickets', icon: MessageSquare },
+    { id: 'settings', label: 'Settings & Audit Logs', icon: Settings },
+  ];
+
+  const filteredOrders =
+    data?.orders.filter((o) => orderStatusFilter === 'all' || o.orderStatus === orderStatusFilter) || [];
+
+  return (
+    <div className="bg-[#F5F6F8] min-h-screen">
+      {/* Admin Top Bar */}
+      <div className="bg-[#101419] text-white border-b border-neutral-800 px-4 lg:px-8 py-4 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <ShieldCheck className="h-5 w-5 text-[#FFC107]" />
+          <div>
+            <div className="text-sm font-extrabold">MACHINZO Operations & Admin Console</div>
+            <div className="text-[11px] text-neutral-400">Signed in: {authStatus.email}</div>
+          </div>
+        </div>
+        {toast && (
+          <div className="rounded-lg bg-[#FFC107] px-4 py-1.5 text-xs font-extrabold text-[#101419]">
+            {toast}
+          </div>
+        )}
+      </div>
+
+      <div className="mx-auto max-w-[1440px] px-4 lg:px-8 py-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Sidebar */}
+        <aside className="lg:col-span-3 space-y-1.5">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setSection(item.id)}
+                className={`flex w-full items-center gap-3 rounded-lg px-4 py-2.5 text-xs font-bold cursor-pointer ${
+                  section === item.id
+                    ? 'bg-[#101419] text-[#FFC107]'
+                    : 'bg-white border border-neutral-200 text-[#101419] hover:bg-neutral-100'
+                }`}
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </aside>
+
+        {/* Main Workspace */}
+        <main className="lg:col-span-9 space-y-6">
+          {loading && !data && <div className="rounded-xl bg-white p-8 text-xs text-neutral-600">Loading admin metrics...</div>}
+
+          {data && section === 'overview' && (
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-xl font-extrabold text-[#101419]">Sales, Revenue & Fulfillment Overview</h2>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleExportReport('sales')}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#101419] px-3.5 py-2 text-xs font-bold text-[#FFC107] cursor-pointer"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Export Sales CSV
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleExportReport('inventory')}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3.5 py-2 text-xs font-bold text-[#101419] cursor-pointer"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Export Inventory CSV
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                {[
+                  { label: 'Total Revenue', val: formatINR(data.kpis.totalRevenue) },
+                  { label: 'Gross Profit (Est.)', val: formatINR(data.kpis.grossProfit) },
+                  { label: 'Total Orders', val: String(data.kpis.totalOrders) },
+                  { label: 'Units Sold', val: String(data.kpis.totalSales) },
+                  { label: 'Pending / Active', val: String(data.kpis.pendingOrders) },
+                  { label: 'Delivered Orders', val: String(data.kpis.deliveredOrders) },
+                  { label: 'Return Orders', val: String(data.kpis.returnOrders) },
+                  { label: 'Low-Stock SKUs', val: String(data.kpis.lowStockCount) },
+                ].map((k) => (
+                  <div key={k.label} className="rounded-xl border border-neutral-200 bg-white p-4">
+                    <div className="text-xs text-neutral-500">{k.label}</div>
+                    <div className="mt-1 font-mono text-xl font-extrabold text-[#101419] tabular-nums">{k.val}</div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Payment Reconciliation Summary */}
+              <div className="rounded-xl border border-neutral-200 bg-white p-6 space-y-4">
+                <h3 className="text-sm font-extrabold text-[#101419]">Payment & COD Settlement Report</h3>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+                  <div className="rounded-lg bg-[#F5F6F8] p-4">
+                    <div className="text-neutral-500">Razorpay Online Paid</div>
+                    <div className="font-mono text-lg font-extrabold text-[#101419]">{formatINR(data.kpis.paidOnlineRevenue)}</div>
+                  </div>
+                  <div className="rounded-lg bg-[#F5F6F8] p-4">
+                    <div className="text-neutral-500">COD Pending Settlement</div>
+                    <div className="font-mono text-lg font-extrabold text-[#FF8500]">{formatINR(data.kpis.codPendingAmount)}</div>
+                  </div>
+                  <div className="rounded-lg bg-[#F5F6F8] p-4">
+                    <div className="text-neutral-500">COD Settled</div>
+                    <div className="font-mono text-lg font-extrabold text-emerald-700">{formatINR(data.kpis.codSettledAmount)}</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {data && section === 'products' && (
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-xl font-extrabold text-[#101419]">Product Catalog Management ({data.products.length})</h2>
+                <button
+                  type="button"
+                  onClick={() => setShowAddProduct(!showAddProduct)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#FFC107] px-4 py-2 text-xs font-extrabold text-[#101419] cursor-pointer"
+                >
+                  <Plus className="h-4 w-4" />
+                  Add New Product
+                </button>
+              </div>
+
+              {showAddProduct && (
+                <form onSubmit={handleCreateProduct} className="rounded-xl border border-neutral-200 bg-white p-6 space-y-4 text-xs">
+                  <h3 className="text-sm font-extrabold">Create Product SKU</h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <input required placeholder="SKU *" value={newProd.sku} onChange={(e) => setNewProd({ ...newProd, sku: e.target.value })} className="rounded-lg border border-neutral-300 px-3 py-2 font-mono uppercase" />
+                    <input required placeholder="Model Number *" value={newProd.modelNumber} onChange={(e) => setNewProd({ ...newProd, modelNumber: e.target.value })} className="rounded-lg border border-neutral-300 px-3 py-2 font-mono" />
+                    <input required placeholder="Product Name *" value={newProd.name} onChange={(e) => setNewProd({ ...newProd, name: e.target.value })} className="rounded-lg border border-neutral-300 px-3 py-2" />
+                    <select value={newProd.categoryId} onChange={(e) => setNewProd({ ...newProd, categoryId: Number(e.target.value) })} className="rounded-lg border border-neutral-300 px-3 py-2">
+                      {data.categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                    </select>
+                    <select value={newProd.brandId} onChange={(e) => setNewProd({ ...newProd, brandId: Number(e.target.value) })} className="rounded-lg border border-neutral-300 px-3 py-2">
+                      {data.brands.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+                    </select>
+                    <input placeholder="HSN Code" value={newProd.hsnCode} onChange={(e) => setNewProd({ ...newProd, hsnCode: e.target.value })} className="rounded-lg border border-neutral-300 px-3 py-2 font-mono" />
+                    <input type="number" placeholder="MRP INR" value={newProd.mrpInr} onChange={(e) => setNewProd({ ...newProd, mrpInr: Number(e.target.value) })} className="rounded-lg border border-neutral-300 px-3 py-2 font-mono" />
+                    <input type="number" placeholder="Selling Price INR" value={newProd.sellingPriceInr} onChange={(e) => setNewProd({ ...newProd, sellingPriceInr: Number(e.target.value) })} className="rounded-lg border border-neutral-300 px-3 py-2 font-mono" />
+                    <input type="number" placeholder="Purchase Price INR" value={newProd.purchasePriceInr} onChange={(e) => setNewProd({ ...newProd, purchasePriceInr: Number(e.target.value) })} className="rounded-lg border border-neutral-300 px-3 py-2 font-mono" />
+                    <input placeholder="Capacity (e.g. 2 Ton)" value={newProd.capacitySpec} onChange={(e) => setNewProd({ ...newProd, capacitySpec: e.target.value })} className="rounded-lg border border-neutral-300 px-3 py-2" />
+                    <input placeholder="Motor Power (e.g. 2 HP)" value={newProd.motorPowerSpec} onChange={(e) => setNewProd({ ...newProd, motorPowerSpec: e.target.value })} className="rounded-lg border border-neutral-300 px-3 py-2" />
+                    <input type="number" placeholder="Initial Stock" value={newProd.stockAvailable} onChange={(e) => setNewProd({ ...newProd, stockAvailable: Number(e.target.value) })} className="rounded-lg border border-neutral-300 px-3 py-2 font-mono" />
+                  </div>
+                  <input placeholder="Short Description" value={newProd.shortDescription} onChange={(e) => setNewProd({ ...newProd, shortDescription: e.target.value })} className="w-full rounded-lg border border-neutral-300 px-3 py-2" />
+                  <button type="submit" className="rounded-lg bg-[#101419] px-5 py-2.5 font-bold text-[#FFC107] cursor-pointer">
+                    Save Product
+                  </button>
+                </form>
+              )}
+
+              {/* Product List with Inline Price/Stock Edit */}
+              <div className="rounded-xl border border-neutral-200 bg-white overflow-x-auto">
+                <table className="w-full text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-[#F5F6F8] border-b border-neutral-200">
+                      <th className="p-3 text-left">SKU</th>
+                      <th className="p-3 text-left">Product Name</th>
+                      <th className="p-3 text-right">Selling (INR)</th>
+                      <th className="p-3 text-right">Stock</th>
+                      <th className="p-3 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-neutral-200">
+                    {data.products.map((p) => (
+                      <tr key={p.id} className={!p.isActive ? 'opacity-50' : ''}>
+                        <td className="p-3 font-mono font-bold">{p.sku}</td>
+                        <td className="p-3">
+                          <div className="font-bold text-[#101419]">{p.name}</div>
+                          <div className="text-neutral-500 font-mono">HSN {p.hsnCode} · GST {p.gstRate}%</div>
+                        </td>
+                        <td className="p-3 text-right font-mono">{formatINR(p.sellingPriceInr)}</td>
+                        <td className="p-3 text-right font-mono">{p.stockAvailable}</td>
+                        <td className="p-3 text-right space-x-2 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => handleQuickProductUpdate(p.id, p.sellingPriceInr + 500, p.stockAvailable + 5)}
+                            className="rounded border border-neutral-300 px-2 py-1 font-bold hover:bg-[#F5F6F8] cursor-pointer"
+                            title="Quick +5 stock & +500 INR test"
+                          >
+                            +5 Stock
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDuplicateProduct(p.id)}
+                            aria-label="Duplicate"
+                            className="p-1.5 text-neutral-600 hover:text-[#101419] cursor-pointer"
+                          >
+                            <Copy className="h-3.5 w-3.5 inline" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteProduct(p.id)}
+                            aria-label="Archive"
+                            className="p-1.5 text-neutral-500 hover:text-red-600 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5 inline" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Bulk CSV Import */}
+              <div className="rounded-xl border border-neutral-200 bg-white p-6 space-y-3 text-xs">
+                <h3 className="text-sm font-extrabold text-[#101419]">Bulk Product Listing & Inventory via CSV</h3>
+                <textarea
+                  rows={4}
+                  value={csvText}
+                  onChange={(e) => setCsvText(e.target.value)}
+                  className="w-full rounded-lg border border-neutral-300 p-3 font-mono text-xs"
+                />
+                <button type="button" onClick={handleBulkCsvImport} className="rounded-lg bg-[#101419] px-4 py-2 font-bold text-[#FFC107] cursor-pointer">
+                  Import / Update CSV Rows
+                </button>
+              </div>
+            </div>
+          )}
+
+          {data && section === 'categories' && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              <div className="rounded-xl border border-neutral-200 bg-white p-6 space-y-4 text-xs">
+                <h3 className="text-base font-extrabold text-[#101419]">Manage Categories</h3>
+                <div className="flex gap-2">
+                  <input value={newCatName} onChange={(e) => setNewCatName(e.target.value)} placeholder="New Category Name" className="flex-1 rounded-lg border border-neutral-300 px-3 py-2" />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!newCatName.trim()) return;
+                      await authFetch('/api/admin/categories', { method: 'POST', body: JSON.stringify({ name: newCatName }) });
+                      setNewCatName('');
+                      notify('Category added.');
+                      loadDashboard();
+                      onRefreshStorefront();
+                    }}
+                    className="rounded-lg bg-[#FFC107] px-4 py-2 font-extrabold text-[#101419] cursor-pointer"
+                  >
+                    Add
+                  </button>
+                </div>
+                <div className="divide-y divide-neutral-200">
+                  {data.categories.map((c) => (
+                    <div key={c.id} className="py-2.5 flex justify-between items-center">
+                      <div>
+                        <div className="font-bold text-[#101419]">{c.name}</div>
+                        <div className="text-neutral-500">{c.subcategories.length} subcategories</div>
+                      </div>
+                      <span className="font-mono text-neutral-500">{c.slug}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-neutral-200 bg-white p-6 space-y-4 text-xs">
+                <h3 className="text-base font-extrabold text-[#101419]">Manage Brands</h3>
+                <div className="flex gap-2">
+                  <input value={newBrandName} onChange={(e) => setNewBrandName(e.target.value)} placeholder="New Brand Name" className="flex-1 rounded-lg border border-neutral-300 px-3 py-2" />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!newBrandName.trim()) return;
+                      await authFetch('/api/admin/brands', { method: 'POST', body: JSON.stringify({ name: newBrandName }) });
+                      setNewBrandName('');
+                      notify('Brand added.');
+                      loadDashboard();
+                      onRefreshStorefront();
+                    }}
+                    className="rounded-lg bg-[#FFC107] px-4 py-2 font-extrabold text-[#101419] cursor-pointer"
+                  >
+                    Add
+                  </button>
+                </div>
+                <div className="divide-y divide-neutral-200">
+                  {data.brands.map((b) => (
+                    <div key={b.id} className="py-2.5 flex justify-between items-center">
+                      <span className="font-bold text-[#101419]">{b.name}</span>
+                      <span className="text-neutral-500">{b.country}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {data && section === 'orders' && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-xl font-extrabold text-[#101419]">Orders, Dispatch & Logistics</h2>
+                <select
+                  value={orderStatusFilter}
+                  onChange={(e) => setOrderStatusFilter(e.target.value)}
+                  className="rounded-lg border border-neutral-300 bg-white px-3 py-2 text-xs font-bold"
+                >
+                  <option value="all">All Order Statuses ({data.orders.length})</option>
+                  {['new', 'confirmed', 'packing', 'ready_to_dispatch', 'shipped', 'in_transit', 'delivered', 'cancelled', 'return_requested', 'returned'].map((st) => (
+                    <option key={st} value={st}>{st.replace(/_/g, ' ').toUpperCase()}</option>
+                  ))}
+                </select>
+              </div>
+
+              {filteredOrders.map((ord) => (
+                <div key={ord.id} className="rounded-xl border border-neutral-200 bg-white p-5 space-y-4 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-100 pb-3">
+                    <div>
+                      <div className="font-mono text-sm font-extrabold text-[#101419]">
+                        {ord.orderNumber} · {ord.customerName}
+                      </div>
+                      <div className="text-neutral-500">
+                        {ord.shippingAddress.city}, {ord.shippingAddress.pincode} · {ord.paymentMethod.toUpperCase()} ({ord.paymentStatus}) · AWB:{' '}
+                        <span className="font-mono">{ord.awbNumber || 'Unassigned'}</span>
+                      </div>
+                    </div>
+                    <div className="font-mono text-base font-extrabold">{formatINR(ord.totalInr)}</div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={ord.orderStatus}
+                      onChange={(e) => handleOrderUpdate(ord.id, { orderStatus: e.target.value })}
+                      className="rounded-lg border border-neutral-300 bg-[#F5F6F8] px-3 py-1.5 font-bold"
+                    >
+                      {['new', 'confirmed', 'packing', 'ready_to_dispatch', 'shipped', 'in_transit', 'delivered', 'cancelled', 'return_requested', 'returned'].map((st) => (
+                        <option key={st} value={st}>{st.replace(/_/g, ' ').toUpperCase()}</option>
+                      ))}
+                    </select>
+
+                    {ord.paymentMethod === 'cod' && ord.paymentStatus === 'cod_pending' && (
+                      <button
+                        type="button"
+                        onClick={() => handleOrderUpdate(ord.id, { paymentStatus: 'cod_settled' })}
+                        className="rounded-lg border border-emerald-600 px-3 py-1.5 font-bold text-emerald-700 cursor-pointer"
+                      >
+                        Mark COD Settled
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => handleDispatchOrder(ord.id, ord.courierPartner)}
+                      className="rounded-lg bg-[#FFC107] px-3 py-1.5 font-extrabold text-[#101419] cursor-pointer"
+                    >
+                      Generate Delhivery AWB
+                    </button>
+                    <button type="button" onClick={() => onOpenDoc('invoice', ord)} className="rounded-lg border border-neutral-300 px-3 py-1.5 font-bold cursor-pointer">
+                      GST Invoice
+                    </button>
+                    <button type="button" onClick={() => onOpenDoc('packing_slip', ord)} className="rounded-lg border border-neutral-300 px-3 py-1.5 font-bold cursor-pointer">
+                      Packing Slip
+                    </button>
+                    <button type="button" onClick={() => onOpenDoc('shipping_label', ord)} className="rounded-lg border border-neutral-300 px-3 py-1.5 font-bold cursor-pointer">
+                      Shipping Label
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {data && section === 'inventory' && (
+            <div className="space-y-6">
+              <form onSubmit={handleStockAdjustment} className="rounded-xl border border-neutral-200 bg-white p-6 space-y-4 text-xs">
+                <h2 className="text-base font-extrabold text-[#101419]">Warehouse Stock Adjustment</h2>
+                <div className="grid grid-cols-1 sm:grid-cols-5 gap-3">
+                  <select value={adjProdId} onChange={(e) => setAdjProdId(Number(e.target.value))} className="sm:col-span-2 rounded-lg border border-neutral-300 px-3 py-2">
+                    {data.products.map((p) => <option key={p.id} value={p.id}>{p.sku} — {p.name}</option>)}
+                  </select>
+                  <select value={adjField} onChange={(e) => setAdjField(e.target.value as typeof adjField)} className="rounded-lg border border-neutral-300 px-3 py-2">
+                    <option value="available">Available Stock</option>
+                    <option value="incoming">Incoming Stock</option>
+                    <option value="damaged">Damaged Stock</option>
+                  </select>
+                  <input type="number" value={adjDelta} onChange={(e) => setAdjDelta(Number(e.target.value))} className="rounded-lg border border-neutral-300 px-3 py-2 font-mono" />
+                  <input value={adjWarehouse} onChange={(e) => setAdjWarehouse(e.target.value)} className="rounded-lg border border-neutral-300 px-3 py-2" />
+                </div>
+                <div className="flex gap-3">
+                  <input value={adjReason} onChange={(e) => setAdjReason(e.target.value)} placeholder="Adjustment reason" className="flex-1 rounded-lg border border-neutral-300 px-3 py-2" />
+                  <button type="submit" className="rounded-lg bg-[#FFC107] px-5 py-2 font-extrabold text-[#101419] cursor-pointer">
+                    Apply Stock Change
+                  </button>
+                </div>
+              </form>
+
+              <div className="rounded-xl border border-neutral-200 bg-white overflow-x-auto">
+                <table className="w-full text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-[#F5F6F8] border-b border-neutral-200">
+                      <th className="p-3 text-left">SKU & Warehouse</th>
+                      <th className="p-3 text-right">Available</th>
+                      <th className="p-3 text-right">Reserved</th>
+                      <th className="p-3 text-right">Incoming</th>
+                      <th className="p-3 text-right">Damaged</th>
+                      <th className="p-3 text-left">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-neutral-200 font-mono">
+                    {data.products.map((p) => (
+                      <tr key={p.id}>
+                        <td className="p-3 font-sans">
+                          <div className="font-bold">{p.sku} · {p.name}</div>
+                          <div className="text-neutral-500">{p.warehouseLocation}</div>
+                        </td>
+                        <td className="p-3 text-right font-bold">{p.stockAvailable}</td>
+                        <td className="p-3 text-right">{p.stockReserved}</td>
+                        <td className="p-3 text-right">{p.stockIncoming}</td>
+                        <td className="p-3 text-right">{p.stockDamaged}</td>
+                        <td className="p-3 font-sans">
+                          {p.stockAvailable <= p.lowStockThreshold ? (
+                            <span className="inline-flex items-center gap-1 font-bold text-[#FF8500]">
+                              <AlertTriangle className="h-3.5 w-3.5" /> Low Stock
+                            </span>
+                          ) : (
+                            <span className="font-semibold text-emerald-700">Healthy</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {data && section === 'quotations' && (
+            <div className="space-y-4">
+              <h2 className="text-xl font-extrabold text-[#101419]">B2B Quotations & RFQ Pipeline</h2>
+              {data.quotations.map((q) => (
+                <div key={q.id} className="rounded-xl border border-neutral-200 bg-white p-5 space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="font-mono text-sm font-extrabold text-[#101419]">
+                        {q.quoteNumber} · {q.companyName}
+                      </div>
+                      <div className="text-neutral-600">{q.customerName} · {q.phone} · {q.deliveryLocation}</div>
+                      <div className="mt-1 text-neutral-700">{q.productRequirements} (Qty: {q.requestedQuantity})</div>
+                    </div>
+                    <div className="text-right">
+                      <div className="font-mono text-base font-extrabold">{formatINR(q.totalInr)}</div>
+                      <div className="font-bold uppercase text-[#FF8500]">{q.status}</div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-2 pt-2 border-t border-neutral-100">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingQuote(q);
+                        setQuoteUnitPrice(q.lineItems[0]?.unitPriceInr || 25000);
+                      }}
+                      className="rounded-lg bg-[#101419] px-3 py-1.5 font-bold text-[#FFC107] cursor-pointer"
+                    >
+                      Set Price & Send Quote
+                    </button>
+                    <button type="button" onClick={() => onOpenDoc('quotation', undefined, q)} className="rounded-lg border border-neutral-300 px-3 py-1.5 font-bold cursor-pointer">
+                      Print / PDF Quotation
+                    </button>
+                    {!q.convertedOrderId && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const res = await authFetch(`/api/admin/quotations/${q.id}/convert`, { method: 'POST' });
+                          if (res.ok) {
+                            notify('Quotation converted to live Order!');
+                            loadDashboard();
+                          }
+                        }}
+                        className="rounded-lg bg-[#FFC107] px-3 py-1.5 font-extrabold text-[#101419] cursor-pointer"
+                      >
+                        Convert to Order
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+
+              {editingQuote && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+                  <div className="w-full max-w-md rounded-xl bg-white p-6 space-y-4 text-xs">
+                    <h3 className="text-base font-extrabold">Price Quotation {editingQuote.quoteNumber}</h3>
+                    <div>
+                      <label className="font-bold text-neutral-700">Unit Rate (INR, Incl. GST)</label>
+                      <input type="number" value={quoteUnitPrice} onChange={(e) => setQuoteUnitPrice(Number(e.target.value))} className="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2 font-mono text-sm" />
+                    </div>
+                    <div className="flex justify-end gap-2">
+                      <button type="button" onClick={() => setEditingQuote(null)} className="rounded-lg border border-neutral-300 px-4 py-2 font-bold cursor-pointer">Cancel</button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const lineItems = [{ sku: 'B2B-RFQ', name: editingQuote.productRequirements.slice(0, 80), qty: editingQuote.requestedQuantity, unitPriceInr: quoteUnitPrice, gstRate: 18 }];
+                          await authFetch(`/api/admin/quotations/${editingQuote.id}`, {
+                            method: 'PUT',
+                            body: JSON.stringify({ lineItems, status: 'sent' }),
+                          });
+                          setEditingQuote(null);
+                          notify('Quotation priced & marked sent.');
+                          loadDashboard();
+                        }}
+                        className="rounded-lg bg-[#FFC107] px-4 py-2 font-extrabold text-[#101419] cursor-pointer"
+                      >
+                        Save & Mark Sent
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {data && section === 'marketing' && (
+            <div className="space-y-6">
+              {/* Coupons */}
+              <div className="rounded-xl border border-neutral-200 bg-white p-6 space-y-4 text-xs">
+                <h3 className="text-base font-extrabold text-[#101419]">Coupons & Discounts</h3>
+                <div className="flex flex-wrap gap-2">
+                  <input value={couponCode} onChange={(e) => setCouponCode(e.target.value.toUpperCase())} placeholder="CODE (e.g. SITE15)" className="rounded-lg border border-neutral-300 px-3 py-2 font-mono uppercase" />
+                  <select value={couponType} onChange={(e) => setCouponType(e.target.value as 'percent' | 'flat')} className="rounded-lg border border-neutral-300 px-3 py-2">
+                    <option value="percent">% Off</option>
+                    <option value="flat">Flat INR Off</option>
+                  </select>
+                  <input type="number" value={couponDiscount} onChange={(e) => setCouponDiscount(Number(e.target.value))} className="w-24 rounded-lg border border-neutral-300 px-3 py-2 font-mono" />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!couponCode) return;
+                      await authFetch('/api/admin/coupons', { method: 'POST', body: JSON.stringify({ code: couponCode, discountType: couponType, discountValue: couponDiscount }) });
+                      setCouponCode('');
+                      notify('Coupon created.');
+                      loadDashboard();
+                    }}
+                    className="rounded-lg bg-[#FFC107] px-4 py-2 font-extrabold text-[#101419] cursor-pointer"
+                  >
+                    Create Coupon
+                  </button>
+                </div>
+                <div className="divide-y divide-neutral-200">
+                  {data.coupons.map((c) => (
+                    <div key={c.id} className="py-2.5 flex justify-between items-center">
+                      <div>
+                        <span className="font-mono font-bold text-[#101419]">{c.code}</span> · {c.discountValue}{c.discountType === 'percent' ? '%' : ' INR'} · Used {c.usedCount}/{c.usageLimit}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await authFetch(`/api/admin/coupons/${c.id}`, { method: 'PUT', body: JSON.stringify({ isActive: !c.isActive }) });
+                          loadDashboard();
+                        }}
+                        className="font-bold text-[#FF8500] cursor-pointer"
+                      >
+                        {c.isActive ? 'Disable' : 'Enable'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Banners */}
+              <div className="rounded-xl border border-neutral-200 bg-white p-6 space-y-4 text-xs">
+                <h3 className="text-base font-extrabold text-[#101419]">Homepage Banners</h3>
+                {data.banners.map((b) => (
+                  <div key={b.id} className="border border-neutral-200 rounded-lg p-3 space-y-2">
+                    <div className="font-mono font-bold text-neutral-500">Slot: {b.slot}</div>
+                    <input
+                      defaultValue={b.title}
+                      onBlur={async (e) => {
+                        if (e.target.value !== b.title) {
+                          await authFetch(`/api/admin/banners/${b.id}`, { method: 'PUT', body: JSON.stringify({ title: e.target.value }) });
+                          notify('Banner title saved.');
+                          onRefreshStorefront();
+                        }
+                      }}
+                      className="w-full rounded border border-neutral-300 px-3 py-1.5 font-bold"
+                    />
+                  </div>
+                ))}
+              </div>
+
+              {/* CMS Pages */}
+              <div className="rounded-xl border border-neutral-200 bg-white p-6 space-y-4 text-xs">
+                <h3 className="text-base font-extrabold text-[#101419]">CMS Policy & Information Pages</h3>
+                {data.cmsPages.map((pg) => (
+                  <details key={pg.id} className="border border-neutral-200 rounded-lg p-3">
+                    <summary className="font-bold cursor-pointer">{pg.title} (/{pg.slug})</summary>
+                    <textarea
+                      rows={4}
+                      defaultValue={pg.content}
+                      onBlur={async (e) => {
+                        if (e.target.value !== pg.content) {
+                          await authFetch(`/api/admin/cms/${pg.id}`, { method: 'PUT', body: JSON.stringify({ title: pg.title, content: e.target.value }) });
+                          notify(`Updated ${pg.title}`);
+                          onRefreshStorefront();
+                        }
+                      }}
+                      className="mt-2 w-full rounded border border-neutral-300 p-2 text-xs"
+                    />
+                  </details>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {data && section === 'customers' && (
+            <div className="rounded-xl border border-neutral-200 bg-white p-6 space-y-4 text-xs">
+              <h2 className="text-base font-extrabold text-[#101419]">Customers, Employees & Role-Based Access Control</h2>
+              <table className="w-full border-collapse">
+                <thead>
+                  <tr className="bg-[#F5F6F8] border-b border-neutral-200">
+                    <th className="p-3 text-left">User</th>
+                    <th className="p-3 text-left">Company / GSTIN</th>
+                    <th className="p-3 text-left">Role</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-neutral-200">
+                  {data.users.map((u) => (
+                    <tr key={u.id}>
+                      <td className="p-3">
+                        <div className="font-bold">{u.fullName || u.email}</div>
+                        <div className="font-mono text-neutral-500">{u.email}</div>
+                      </td>
+                      <td className="p-3">{u.companyName || '—'} {u.gstin ? `· ${u.gstin}` : ''}</td>
+                      <td className="p-3">
+                        <select
+                          value={u.role}
+                          onChange={async (e) => {
+                            await authFetch(`/api/admin/users/${u.id}/role`, {
+                              method: 'PUT',
+                              body: JSON.stringify({ role: e.target.value, permissions: e.target.value === 'admin' ? ['all'] : [] }),
+                            });
+                            notify('Role updated.');
+                            loadDashboard();
+                          }}
+                          className="rounded border border-neutral-300 px-2 py-1 font-bold"
+                        >
+                          <option value="customer">Customer</option>
+                          <option value="staff">Staff</option>
+                          <option value="manager">Manager</option>
+                          <option value="admin">Admin</option>
+                        </select>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {data && section === 'reviews_tickets' && (
+            <div className="space-y-6 text-xs">
+              <div className="rounded-xl border border-neutral-200 bg-white p-6 space-y-4">
+                <h3 className="text-base font-extrabold text-[#101419]">Customer Reviews Moderation</h3>
+                {data.reviews.map((r) => (
+                  <div key={r.id} className="border-b border-neutral-200 pb-3 flex justify-between items-start gap-4">
+                    <div>
+                      <div className="font-bold">{r.title} ({r.rating}/5)</div>
+                      <div className="text-neutral-600">{r.comment}</div>
+                      <div className="text-neutral-500 mt-0.5">{r.authorName} · Status: <strong>{r.status}</strong></div>
+                    </div>
+                    <div className="flex gap-2">
+                      <button type="button" onClick={async () => { await authFetch(`/api/admin/reviews/${r.id}`, { method: 'PUT', body: JSON.stringify({ status: 'approved' }) }); loadDashboard(); }} className="rounded bg-emerald-700 px-2.5 py-1 font-bold text-white cursor-pointer">Approve</button>
+                      <button type="button" onClick={async () => { await authFetch(`/api/admin/reviews/${r.id}`, { method: 'PUT', body: JSON.stringify({ status: 'rejected' }) }); loadDashboard(); }} className="rounded bg-neutral-200 px-2.5 py-1 font-bold text-[#101419] cursor-pointer">Reject</button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="rounded-xl border border-neutral-200 bg-white p-6 space-y-4">
+                <h3 className="text-base font-extrabold text-[#101419]">Support Tickets</h3>
+                {data.tickets.map((t) => (
+                  <div key={t.id} className="border border-neutral-200 rounded-lg p-4 space-y-2">
+                    <div className="flex justify-between font-bold">
+                      <span>{t.ticketNumber} · {t.subject}</span>
+                      <span className="uppercase text-[#FF8500]">{t.status}</span>
+                    </div>
+                    <p className="text-neutral-600">{t.message}</p>
+                    <input
+                      defaultValue={t.adminReply}
+                      placeholder="Write support reply and press Enter..."
+                      onKeyDown={async (e) => {
+                        if (e.key === 'Enter') {
+                          await authFetch(`/api/admin/tickets/${t.id}`, {
+                            method: 'PUT',
+                            body: JSON.stringify({ status: 'resolved', adminReply: (e.target as HTMLInputElement).value }),
+                          });
+                          notify('Ticket resolved & replied.');
+                          loadDashboard();
+                        }
+                      }}
+                      className="w-full rounded border border-neutral-300 px-3 py-1.5"
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {data && section === 'settings' && settingsDraft && (
+            <div className="space-y-6 text-xs">
+              <div className="rounded-xl border border-neutral-200 bg-white p-6 space-y-4">
+                <h3 className="text-base font-extrabold text-[#101419]">Business, Payment & Logistics Settings</h3>
+                <div className="flex flex-wrap gap-3 text-xs">
+                  <div className="rounded-lg bg-[#F5F6F8] px-3 py-2">
+                    Razorpay Live Keys: <strong>{data.integrations.razorpayConfigured ? 'Configured' : 'Sandbox Verification Mode'}</strong>
+                  </div>
+                  <div className="rounded-lg bg-[#F5F6F8] px-3 py-2">
+                    Delhivery Live API: <strong>{data.integrations.delhiveryConfigured ? 'Connected' : 'Calculated Zone Freight Mode'}</strong>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="font-bold text-neutral-700">Legal Business Name</label>
+                    <input value={settingsDraft.legalName} onChange={(e) => setSettingsDraft({ ...settingsDraft, legalName: e.target.value })} className="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2" />
+                  </div>
+                  <div>
+                    <label className="font-bold text-neutral-700">Seller GSTIN</label>
+                    <input value={settingsDraft.gstin} onChange={(e) => setSettingsDraft({ ...settingsDraft, gstin: e.target.value })} className="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2 font-mono" />
+                  </div>
+                  <div>
+                    <label className="font-bold text-neutral-700">WhatsApp Business Number (with country code)</label>
+                    <input value={settingsDraft.whatsappNumber} onChange={(e) => setSettingsDraft({ ...settingsDraft, whatsappNumber: e.target.value })} className="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2 font-mono" />
+                  </div>
+                  <div>
+                    <label className="font-bold text-neutral-700">Support Phone & Email</label>
+                    <input value={settingsDraft.supportPhone} onChange={(e) => setSettingsDraft({ ...settingsDraft, supportPhone: e.target.value })} className="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2" />
+                  </div>
+                  <div>
+                    <label className="font-bold text-neutral-700">COD Max Order Limit (INR)</label>
+                    <input type="number" value={settingsDraft.codMaxOrderInr} onChange={(e) => setSettingsDraft({ ...settingsDraft, codMaxOrderInr: Number(e.target.value) })} className="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2 font-mono" />
+                  </div>
+                  <div>
+                    <label className="font-bold text-neutral-700">Free Shipping Threshold (INR)</label>
+                    <input type="number" value={settingsDraft.freeShippingThresholdInr} onChange={(e) => setSettingsDraft({ ...settingsDraft, freeShippingThresholdInr: Number(e.target.value) })} className="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2 font-mono" />
+                  </div>
+                </div>
+                <label className="flex items-center gap-2 font-bold">
+                  <input type="checkbox" checked={settingsDraft.codEnabled} onChange={(e) => setSettingsDraft({ ...settingsDraft, codEnabled: e.target.checked })} />
+                  Enable Cash on Delivery (COD)
+                </label>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await authFetch('/api/admin/settings', { method: 'PUT', body: JSON.stringify(settingsDraft) });
+                    notify('Settings updated.');
+                    onRefreshStorefront();
+                  }}
+                  className="rounded-lg bg-[#FFC107] px-5 py-2.5 font-extrabold text-[#101419] cursor-pointer"
+                >
+                  Save Business Settings
+                </button>
+              </div>
+
+              {/* Audit Logs */}
+              <div className="rounded-xl border border-neutral-200 bg-white p-6 space-y-3">
+                <h3 className="text-base font-extrabold text-[#101419]">Security & Admin Audit Logs</h3>
+                <div className="max-h-60 overflow-y-auto divide-y divide-neutral-200 font-mono text-[11px]">
+                  {data.auditLogs.map((log) => (
+                    <div key={log.id} className="py-2 flex justify-between gap-4">
+                      <span><strong>{log.action}</strong> · {log.entityType} ({log.entityId}) — {log.details}</span>
+                      <span className="text-neutral-500 shrink-0">{log.actorEmail}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}
