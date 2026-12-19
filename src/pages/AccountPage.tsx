@@ -3,9 +3,11 @@ import {
   FileText,
   Heart,
   LogOut,
+  Mail,
   MapPin,
   Package,
   Plus,
+  ShieldCheck,
   Ticket,
   Trash2,
   User,
@@ -72,11 +74,13 @@ export function AccountPage({
 
   // Profile fields
   const [fullName, setFullName] = useState(user?.fullName || '');
+  const [email, setEmail] = useState(user?.email || '');
   const [phone, setPhone] = useState(user?.phone || '');
   const [companyName, setCompanyName] = useState(user?.companyName || '');
   const [gstin, setGstin] = useState(user?.gstin || '');
   const [addresses, setAddresses] = useState<SavedAddress[]>(user?.addresses || []);
   const [profileMsg, setProfileMsg] = useState('');
+  const [profileError, setProfileError] = useState('');
 
   // New Address form
   const [newLabel, setNewLabel] = useState('Warehouse');
@@ -96,6 +100,7 @@ export function AccountPage({
   useEffect(() => {
     if (!user) return;
     setFullName(user.fullName);
+    setEmail(user.email || '');
     setPhone(user.phone);
     setCompanyName(user.companyName);
     setGstin(user.gstin);
@@ -129,11 +134,13 @@ export function AccountPage({
 
   const saveProfile = async (nextAddresses?: SavedAddress[]) => {
     setProfileMsg('');
+    setProfileError('');
     try {
       const res = await authFetch('/api/account/profile', {
         method: 'PUT',
         body: JSON.stringify({
           fullName,
+          email: email.trim(),
           phone,
           companyName,
           gstin,
@@ -143,13 +150,14 @@ export function AccountPage({
       const data = await res.json();
       if (res.ok) {
         onUserUpdated(data.user);
+        setEmail(data.user.email || '');
         setAddresses(data.user.addresses || []);
-        setProfileMsg('Account profile saved.');
+        setProfileMsg('Account profile saved successfully.');
       } else {
-        setProfileMsg(data.error || 'Could not update profile.');
+        setProfileError(data.error || 'Could not update profile.');
       }
     } catch {
-      setProfileMsg('Sign in with Google to save cloud profile.');
+      setProfileError('Please sign in to save your account profile.');
     }
   };
 
@@ -202,7 +210,7 @@ export function AccountPage({
             <User className="h-10 w-10 mx-auto text-[#101419]" />
             <h1 className="text-2xl font-extrabold text-[#101419]">Customer Account & GST Portal</h1>
             <p className="text-sm text-neutral-600">
-              Sign in with Google to view your machinery orders, download GST invoices, manage warehouse addresses, and track B2B quotations.
+              Sign in with your mobile number OTP to view your machinery orders, download GST invoices, add your email ID, and manage warehouse addresses.
             </p>
             <div className="flex flex-wrap justify-center gap-3">
               <button
@@ -210,7 +218,7 @@ export function AccountPage({
                 onClick={onSignIn}
                 className="rounded-lg bg-[#FFC107] px-6 py-3 text-sm font-extrabold text-[#101419] hover:bg-[#E5AC00] cursor-pointer"
               >
-                Sign In with Google
+                Sign In with Mobile OTP
               </button>
               <button
                 type="button"
@@ -226,6 +234,8 @@ export function AccountPage({
     );
   }
 
+  const isPhoneLoginUser = Boolean(user?.uid?.startsWith('phone:'));
+
   return (
     <div className="bg-[#F5F6F8] min-h-screen py-8">
       <div className="mx-auto max-w-[1440px] px-4 lg:px-8 space-y-6">
@@ -233,9 +243,15 @@ export function AccountPage({
           <div>
             <div className="text-xs font-bold text-[#FFC107]">MACHINZO BUYER ACCOUNT</div>
             <h1 className="text-xl font-extrabold mt-1">
-              {user ? user.fullName || user.email : 'Saved Wishlist & Recent Equipment'}
+              {user ? user.fullName || user.phone || user.email : 'Saved Wishlist & Recent Equipment'}
             </h1>
-            {user && <p className="text-xs text-neutral-400 font-mono mt-0.5">{user.email} {user.gstin ? `· GSTIN: ${user.gstin}` : ''}</p>}
+            {user && (
+              <p className="text-xs text-neutral-400 font-mono mt-0.5">
+                {[user.phone, user.email, user.gstin ? `GSTIN: ${user.gstin}` : '']
+                  .filter(Boolean)
+                  .join(' · ')}
+              </p>
+            )}
           </div>
           {user && (
             <button
@@ -248,6 +264,22 @@ export function AccountPage({
             </button>
           )}
         </div>
+
+        {user && !user.email && tab !== 'profile' && (
+          <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950">
+            <div className="flex items-center gap-2 font-semibold">
+              <Mail className="h-4 w-4 text-amber-700 shrink-0" />
+              <span>Add your Email ID in Profile &amp; GSTIN to receive GST tax invoices and order updates.</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setTab('profile')}
+              className="rounded-lg bg-[#101419] px-3.5 py-1.5 font-bold text-[#FFC107] cursor-pointer"
+            >
+              Add Email ID
+            </button>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* Sidebar Tabs */}
@@ -354,29 +386,56 @@ export function AccountPage({
 
             {tab === 'profile' && (
               <div className="rounded-xl border border-neutral-200 bg-white p-6 space-y-4 text-xs">
-                <h2 className="text-base font-extrabold text-[#101419]">Business & Personal Profile</h2>
+                <h2 className="text-base font-extrabold text-[#101419]">Business &amp; Personal Profile</h2>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="font-bold text-neutral-700">Full Name</label>
-                    <input value={fullName} onChange={(e) => setFullName(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2.5 text-sm" />
+                    <input value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Enter your full name" className="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2.5 text-sm" />
                   </div>
                   <div>
-                    <label className="font-bold text-neutral-700">Phone</label>
-                    <input value={phone} onChange={(e) => setPhone(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2.5 text-sm" />
+                    <label className="flex items-center justify-between font-bold text-neutral-700">
+                      <span>Mobile Number</span>
+                      {isPhoneLoginUser && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700">
+                          <ShieldCheck className="h-3.5 w-3.5" />
+                          OTP Verified
+                        </span>
+                      )}
+                    </label>
+                    <input
+                      value={phone}
+                      readOnly={isPhoneLoginUser}
+                      onChange={(e) => setPhone(e.target.value)}
+                      placeholder="+91 98XXXXXXXX"
+                      className={`mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2.5 text-sm font-mono ${
+                        isPhoneLoginUser ? 'bg-[#F5F6F8] text-neutral-700 cursor-not-allowed' : ''
+                      }`}
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="font-bold text-neutral-700">Email ID (for GST Invoices &amp; Order Updates)</label>
+                    <input
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="name@company.com"
+                      className="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2.5 text-sm"
+                    />
                   </div>
                   <div>
                     <label className="font-bold text-neutral-700">Company Name</label>
-                    <input value={companyName} onChange={(e) => setCompanyName(e.target.value)} className="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2.5 text-sm" />
+                    <input value={companyName} onChange={(e) => setCompanyName(e.target.value)} placeholder="Optional B2B Company Name" className="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2.5 text-sm" />
                   </div>
                   <div>
                     <label className="font-bold text-neutral-700">GSTIN</label>
-                    <input value={gstin} onChange={(e) => setGstin(e.target.value.toUpperCase())} maxLength={15} className="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2.5 font-mono text-sm uppercase" />
+                    <input value={gstin} onChange={(e) => setGstin(e.target.value.toUpperCase())} maxLength={15} placeholder="15-Digit GSTIN (Optional)" className="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2.5 font-mono text-sm uppercase" />
                   </div>
                 </div>
-                <button type="button" onClick={() => saveProfile()} className="rounded-lg bg-[#FFC107] px-5 py-2.5 text-xs font-extrabold text-[#101419] cursor-pointer">
+                <button type="button" onClick={() => saveProfile()} className="rounded-lg bg-[#FFC107] px-5 py-2.5 text-xs font-extrabold text-[#101419] hover:bg-[#E5AC00] cursor-pointer">
                   Save Profile
                 </button>
                 {profileMsg && <p className="font-semibold text-emerald-700">{profileMsg}</p>}
+                {profileError && <p className="font-semibold text-red-700">{profileError}</p>}
               </div>
             )}
 

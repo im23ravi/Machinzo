@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import { createServer as createViteServer } from 'vite';
-import { and, desc, eq, ilike, inArray, like, or, sql } from 'drizzle-orm';
+import { and, desc, eq, ilike, inArray, isNull, like, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from './src/db/index.ts';
 import {
@@ -16,6 +16,7 @@ import {
   cmsPages,
   coupons,
   orders,
+  phoneOtps,
   products,
   quotations,
   reviews,
@@ -27,6 +28,8 @@ import {
 import { ensureSeeded } from './src/db/seed.ts';
 import {
   createAdminSessionToken,
+  createCustomerSessionToken,
+  getOrCreatePhoneUser,
   optionalAuth,
   requireAdmin,
   requireAuth,
@@ -38,6 +41,7 @@ import {
   verifyRazorpayPaymentSignature,
   verifyRazorpayWebhookSignature,
 } from './src/lib/razorpay.ts';
+import { normalizeIndianPhone, sendOtpSms } from './src/lib/sms.ts';
 
 dotenv.config();
 
@@ -143,8 +147,8 @@ async function getBusinessConfig() {
     legalName: 'Machinzo Industrial Equipment (Demo Store)',
     gstin: '09AMYPY1484G2Z1',
     supportEmail: 'support@machinzo.example',
-    supportPhone: '+91 73552 87418',
-    whatsappNumber: '917355287418',
+    supportPhone: '+91 98893 77305',
+    whatsappNumber: '919889377305',
     warehouseAddress: '166 B, E-2, KVS, Dada Nagar, Kanpur, Uttar Pradesh, 208022',
     codEnabled: true,
     codMaxOrderInr: 75000,
@@ -846,6 +850,150 @@ async function startServer() {
     }
   });
 
+  // ==================== MOBILE OTP AUTHENTICATION ROUTES ====================
+  app.post('/api/auth/otp/send', rateLimit(8, 120_000), async (req, res) => {
+    try {
+      const rawPhone = typeof req.body?.phone === 'string' ? req.body.phone : '';
+      const normalizedPhone = normalizeIndianPhone(rawPhone);
+      if (!normalizedPhone) {
+        res.status(400).json({ error: 'Please enter a valid 10-digit Indian mobile number.' });
+        return;
+      }
+
+      // Enforce 30-second resend cooldown per mobile number
+      const recent = await db
+        .select({ id: phoneOtps.id, createdAt: phoneOtps.createdAt })
+        .from(phoneOtps)
+        .where(eq(phoneOtps.phone, normalizedPhone))
+        .orderBy(desc(phoneOtps.createdAt))
+        .limit(1);
+
+      if (recent.length > 0 && Date.now() - recent[0].createdAt.getTime() < 30_000) {
+        const waitSec = Math.ceil((30_000 - (Date.now() - recent[0].createdAt.getTime())) / 1000);
+        res.status(429).json({ error: `Please wait ${waitSec}s before requesting another OTP.` });
+        return;
+      }
+
+      // Invalidate any older unconsumed OTPs for this phone number
+      await db
+        .update(phoneOtps)
+        .set({ consumedAt: new Date() })
+        .where(and(eq(phoneOtps.phone, normalizedPhone), isNull(phoneOtps.consumedAt)));
+
+      const otp = String(crypto.randomInt(100000, 1_000_000));
+      const { hash, salt } = hashPasscode(otp);
+      const expiresAt = new Date(Date.now() + 5 * 60_000);
+
+      await db.insert(phoneOtps).values({
+        phone: normalizedPhone,
+        otpHash: hash,
+        otpSalt: salt,
+        attempts: 0,
+        expiresAt,
+      });
+
+      const smsResult = await sendOtpSms(normalizedPhone, otp);
+
+      if (smsResult.mode === 'live') {
+        res.json({
+          sent: true,
+          mode: 'live',
+          phone: normalizedPhone,
+          expiresInSec: 300,
+        });
+        return;
+      }
+
+      // Only expose test OTP when no SMS provider secret is configured
+      res.json({
+        sent: true,
+        mode: 'sandbox',
+        phone: normalizedPhone,
+        expiresInSec: 300,
+        previewOtp: otp,
+      });
+    } catch (err) {
+      console.error('Send OTP error:', err);
+      res.status(500).json({ error: 'Unable to send OTP right now. Please try again.' });
+    }
+  });
+
+  app.post('/api/auth/otp/verify', rateLimit(15, 120_000), async (req, res) => {
+    try {
+      const rawPhone = typeof req.body?.phone === 'string' ? req.body.phone : '';
+      const rawOtp = typeof req.body?.otp === 'string' ? req.body.otp.trim() : '';
+      const normalizedPhone = normalizeIndianPhone(rawPhone);
+      if (!normalizedPhone) {
+        res.status(400).json({ error: 'Invalid mobile number.' });
+        return;
+      }
+      if (!/^\d{6}$/.test(rawOtp)) {
+        res.status(400).json({ error: 'Please enter a valid 6-digit OTP.' });
+        return;
+      }
+
+      const activeOtps = await db
+        .select()
+        .from(phoneOtps)
+        .where(and(eq(phoneOtps.phone, normalizedPhone), isNull(phoneOtps.consumedAt)))
+        .orderBy(desc(phoneOtps.createdAt))
+        .limit(1);
+
+      if (activeOtps.length === 0) {
+        res.status(400).json({ error: 'No active OTP found. Please request a new OTP.' });
+        return;
+      }
+
+      const otpRow = activeOtps[0];
+      if (Date.now() > otpRow.expiresAt.getTime()) {
+        await db.update(phoneOtps).set({ consumedAt: new Date() }).where(eq(phoneOtps.id, otpRow.id));
+        res.status(400).json({ error: 'OTP has expired. Please request a new OTP.' });
+        return;
+      }
+
+      if (otpRow.attempts >= 5) {
+        await db.update(phoneOtps).set({ consumedAt: new Date() }).where(eq(phoneOtps.id, otpRow.id));
+        res.status(429).json({ error: 'Too many invalid attempts. Please request a new OTP.' });
+        return;
+      }
+
+      const isValid = verifyScrypt(rawOtp, otpRow.otpHash, otpRow.otpSalt);
+      if (!isValid) {
+        const nextAttempts = otpRow.attempts + 1;
+        await db
+          .update(phoneOtps)
+          .set({
+            attempts: nextAttempts,
+            ...(nextAttempts >= 5 ? { consumedAt: new Date() } : {}),
+          })
+          .where(eq(phoneOtps.id, otpRow.id));
+        const remaining = Math.max(0, 5 - nextAttempts);
+        res.status(400).json({
+          error:
+            remaining > 0
+              ? `Incorrect OTP. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`
+              : 'Too many invalid attempts. Please request a new OTP.',
+        });
+        return;
+      }
+
+      // Consume OTP so it can only be used once
+      await db.update(phoneOtps).set({ consumedAt: new Date() }).where(eq(phoneOtps.id, otpRow.id));
+
+      const { user: dbUser, isNewUser } = await getOrCreatePhoneUser(normalizedPhone);
+      const token = createCustomerSessionToken(dbUser.id, dbUser.phone || normalizedPhone);
+
+      res.json({
+        token,
+        user: dbUser,
+        isNewUser,
+      });
+    } catch (err) {
+      console.error('Verify OTP error:', err);
+      res.status(500).json({ error: 'Unable to verify OTP right now. Please try again.' });
+    }
+  });
+
   // ==================== CUSTOMER ACCOUNT ROUTES ====================
   app.get('/api/account/me', requireAuth, async (req: AuthRequest, res) => {
     try {
@@ -854,6 +1002,7 @@ async function startServer() {
           user: {
             id: 0,
             email: req.authCtx!.email,
+            phone: '',
             fullName: 'Machinzo Administrator',
             role: 'admin',
             addresses: [],
@@ -867,22 +1016,37 @@ async function startServer() {
         return;
       }
       const userId = req.authCtx!.dbUserId;
+      const userEmail = (req.authCtx!.email || '').trim().toLowerCase();
+      const userPhone = (req.authCtx!.phone || '').trim();
+
+      const orderMatchers = [eq(orders.userId, userId)];
+      if (userEmail) orderMatchers.push(eq(orders.guestEmail, userEmail));
+      if (userPhone) orderMatchers.push(eq(orders.customerPhone, userPhone));
+
+      const ticketMatchers = [eq(supportTickets.userId, userId)];
+      if (userEmail) ticketMatchers.push(eq(supportTickets.email, userEmail));
+      if (userPhone) ticketMatchers.push(eq(supportTickets.phone, userPhone));
+
+      const quoteMatchers = [eq(quotations.userId, userId)];
+      if (userEmail) quoteMatchers.push(eq(quotations.email, userEmail));
+      if (userPhone) quoteMatchers.push(eq(quotations.phone, userPhone));
+
       const [uRows, myOrders, myTickets, myQuotes] = await Promise.all([
         db.select().from(users).where(eq(users.id, userId)).limit(1),
         db
           .select()
           .from(orders)
-          .where(or(eq(orders.userId, userId), eq(orders.guestEmail, req.authCtx!.email)))
+          .where(orderMatchers.length > 1 ? or(...orderMatchers) : orderMatchers[0])
           .orderBy(desc(orders.createdAt)),
         db
           .select()
           .from(supportTickets)
-          .where(or(eq(supportTickets.userId, userId), eq(supportTickets.email, req.authCtx!.email)))
+          .where(ticketMatchers.length > 1 ? or(...ticketMatchers) : ticketMatchers[0])
           .orderBy(desc(supportTickets.createdAt)),
         db
           .select()
           .from(quotations)
-          .where(or(eq(quotations.userId, userId), eq(quotations.email, req.authCtx!.email)))
+          .where(quoteMatchers.length > 1 ? or(...quoteMatchers) : quoteMatchers[0])
           .orderBy(desc(quotations.createdAt)),
       ]);
       res.json({
@@ -904,10 +1068,11 @@ async function startServer() {
         return;
       }
       const schema = z.object({
-        fullName: z.string().min(1).max(120),
-        phone: z.string().max(24).default(''),
-        companyName: z.string().max(160).default(''),
-        gstin: z.string().max(20).default(''),
+        fullName: z.string().trim().max(120).default(''),
+        email: z.string().trim().max(180).optional(),
+        phone: z.string().trim().max(24).default(''),
+        companyName: z.string().trim().max(160).default(''),
+        gstin: z.string().trim().max(20).default(''),
         addresses: z.array(addressSchema).max(10).optional(),
       });
       const parsed = schema.safeParse(req.body);
@@ -915,11 +1080,32 @@ async function startServer() {
         res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid profile data' });
         return;
       }
+
+      const nextEmailRaw = parsed.data.email;
+      let emailToUpdate: string | undefined;
+      if (nextEmailRaw !== undefined) {
+        if (nextEmailRaw === '') {
+          emailToUpdate = '';
+        } else {
+          const emailCheck = z.string().email().safeParse(nextEmailRaw);
+          if (!emailCheck.success) {
+            res.status(400).json({ error: 'Please enter a valid Email ID.' });
+            return;
+          }
+          emailToUpdate = emailCheck.data.toLowerCase();
+        }
+      }
+
+      // Keep login mobile number locked for phone-OTP sessions
+      const isPhoneLogin = req.authCtx!.authMethod === 'phone_otp';
+      const phoneToSave = isPhoneLogin && req.authCtx!.phone ? req.authCtx!.phone : parsed.data.phone;
+
       const updated = await db
         .update(users)
         .set({
           fullName: parsed.data.fullName,
-          phone: parsed.data.phone,
+          ...(emailToUpdate !== undefined ? { email: emailToUpdate } : {}),
+          phone: phoneToSave,
           companyName: parsed.data.companyName,
           gstin: parsed.data.gstin.toUpperCase(),
           ...(parsed.data.addresses ? { addresses: parsed.data.addresses } : {}),
@@ -964,9 +1150,14 @@ async function startServer() {
         return;
       }
       const ord = rows[0];
+      const userEmail = (req.authCtx!.email || '').trim().toLowerCase();
+      const userPhone = (req.authCtx!.phone || '').trim();
+      const matchesEmail = Boolean(userEmail) && ord.guestEmail.toLowerCase() === userEmail;
+      const matchesPhone = Boolean(userPhone) && ord.customerPhone === userPhone;
       if (
         ord.userId !== req.authCtx!.dbUserId &&
-        ord.guestEmail.toLowerCase() !== req.authCtx!.email.toLowerCase() &&
+        !matchesEmail &&
+        !matchesPhone &&
         req.authCtx!.role !== 'admin'
       ) {
         res.status(403).json({ error: 'Forbidden' });

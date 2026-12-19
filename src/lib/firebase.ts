@@ -10,6 +10,7 @@ export const signInWithGoogle = () => signInWithPopup(auth, googleAuthProvider);
 export const logOut = () => signOut(auth);
 
 let inMemoryAdminToken: string | null = null;
+let inMemoryUserToken: string | null = null;
 
 export function setInMemoryAdminToken(token: string | null) {
   inMemoryAdminToken = token;
@@ -19,12 +20,22 @@ export function getInMemoryAdminToken(): string | null {
   return inMemoryAdminToken;
 }
 
+export function setInMemoryUserToken(token: string | null) {
+  inMemoryUserToken = token;
+}
+
+export function getInMemoryUserToken(): string | null {
+  return inMemoryUserToken;
+}
+
 export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
   await auth.authStateReady();
   const user = auth.currentUser;
   const headers = new Headers(init.headers);
 
-  if (user) {
+  if (inMemoryUserToken) {
+    headers.set('Authorization', `Bearer ${inMemoryUserToken}`);
+  } else if (user) {
     const token = await user.getIdToken();
     headers.set('Authorization', `Bearer ${token}`);
   } else if (inMemoryAdminToken) {
@@ -44,7 +55,9 @@ export async function optionalAuthFetch(input: string, init: RequestInit = {}): 
   const user = auth.currentUser;
   const headers = new Headers(init.headers);
 
-  if (user) {
+  if (inMemoryUserToken) {
+    headers.set('Authorization', `Bearer ${inMemoryUserToken}`);
+  } else if (user) {
     const token = await user.getIdToken();
     headers.set('Authorization', `Bearer ${token}`);
   } else if (inMemoryAdminToken) {

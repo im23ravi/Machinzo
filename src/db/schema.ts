@@ -91,6 +91,17 @@ export const users = pgTable('users', {
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
+export const phoneOtps = pgTable('phone_otps', {
+  id: serial('id').primaryKey(),
+  phone: text('phone').notNull(),
+  otpHash: text('otp_hash').notNull(),
+  otpSalt: text('otp_salt').notNull(),
+  attempts: integer('attempts').notNull().default(0),
+  expiresAt: timestamp('expires_at').notNull(),
+  consumedAt: timestamp('consumed_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
 export const categories = pgTable('categories', {
   id: serial('id').primaryKey(),
   name: text('name').notNull(),

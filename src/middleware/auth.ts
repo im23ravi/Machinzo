@@ -13,10 +13,12 @@ const ADMIN_TOKEN_SECRET = process.env['ADMIN_TOKEN_SECRET'] || crypto.randomByt
 export interface AuthenticatedContext {
   uid: string;
   email: string;
+  phone?: string;
   dbUserId: number;
   role: string;
   permissions: string[];
   isAdminSession?: boolean;
+  authMethod?: 'firebase' | 'phone_otp' | 'admin_passcode';
 }
 
 export interface AuthRequest extends Request {
@@ -56,6 +58,84 @@ export function verifyAdminSessionToken(token: string): { email: string; role: s
     return { email: parsed.email, role: parsed.role };
   } catch {
     return null;
+  }
+}
+
+export function createCustomerSessionToken(userId: number, phone: string): string {
+  const payload = Buffer.from(
+    JSON.stringify({
+      uid: userId,
+      phone,
+      kind: 'phone_otp',
+      exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
+    }),
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', ADMIN_TOKEN_SECRET).update(`usr:${payload}`).digest('base64url');
+  return `mcz_usr_${payload}.${sig}`;
+}
+
+export function verifyCustomerSessionToken(token: string): { dbUserId: number; phone: string } | null {
+  if (!token.startsWith('mcz_usr_')) return null;
+  const raw = token.slice('mcz_usr_'.length);
+  const parts = raw.split('.');
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
+  const expectedSig = crypto.createHmac('sha256', ADMIN_TOKEN_SECRET).update(`usr:${payload}`).digest('base64url');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expectedSig);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      uid: number;
+      phone: string;
+      kind: string;
+      exp: number;
+    };
+    if (parsed.kind !== 'phone_otp' || !parsed.uid || !parsed.exp || Date.now() > parsed.exp) {
+      return null;
+    }
+    return { dbUserId: Number(parsed.uid), phone: String(parsed.phone || '') };
+  } catch {
+    return null;
+  }
+}
+
+export async function getOrCreatePhoneUser(normalizedPhone: string) {
+  const phoneUid = `phone:${normalizedPhone}`;
+  try {
+    const existingByUid = await db.select().from(users).where(eq(users.uid, phoneUid)).limit(1);
+    if (existingByUid.length > 0) {
+      return { user: existingByUid[0], isNewUser: false };
+    }
+
+    const existingByPhone = await db.select().from(users).where(eq(users.phone, normalizedPhone)).limit(1);
+    if (existingByPhone.length > 0) {
+      return { user: existingByPhone[0], isNewUser: false };
+    }
+
+    const inserted = await db
+      .insert(users)
+      .values({
+        uid: phoneUid,
+        email: '',
+        fullName: '',
+        phone: normalizedPhone,
+        role: 'customer',
+        permissions: [],
+      })
+      .onConflictDoUpdate({
+        target: users.uid,
+        set: {
+          phone: normalizedPhone,
+          updatedAt: new Date(),
+        },
+      })
+      .returning();
+    return { user: inserted[0], isNewUser: true };
+  } catch (error) {
+    console.error('Database phone user upsert failed:', error);
+    throw new Error('Failed to synchronize mobile user profile.', { cause: error });
   }
 }
 
@@ -118,7 +198,29 @@ async function resolveAuthFromRequest(req: Request): Promise<AuthenticatedContex
       role: 'admin',
       permissions: ['all'],
       isAdminSession: true,
+      authMethod: 'admin_passcode',
     };
+  }
+
+  const customerSession = verifyCustomerSessionToken(token);
+  if (customerSession) {
+    try {
+      const rows = await db.select().from(users).where(eq(users.id, customerSession.dbUserId)).limit(1);
+      if (rows.length === 0) return null;
+      const dbUser = rows[0];
+      return {
+        uid: dbUser.uid,
+        email: dbUser.email,
+        phone: dbUser.phone,
+        dbUserId: dbUser.id,
+        role: dbUser.role,
+        permissions: dbUser.permissions,
+        authMethod: 'phone_otp',
+      };
+    } catch (error) {
+      console.error('Customer session lookup failed:', error);
+      return null;
+    }
   }
 
   try {
@@ -128,9 +230,11 @@ async function resolveAuthFromRequest(req: Request): Promise<AuthenticatedContex
     return {
       uid: decoded.uid,
       email: dbUser.email,
+      phone: dbUser.phone,
       dbUserId: dbUser.id,
       role: dbUser.role,
       permissions: dbUser.permissions,
+      authMethod: 'firebase',
     };
   } catch (error) {
     console.error('Token verification failed:', error);

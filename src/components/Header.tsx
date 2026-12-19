@@ -217,7 +217,12 @@ export function Header({
               <div className="hidden sm:block leading-tight">
                 <div className="text-[11px] text-neutral-500">{user ? 'Welcome' : 'Sign In'}</div>
                 <div className="text-xs font-bold flex items-center gap-0.5">
-                  <span>{user ? user.fullName.split(' ')[0] || 'My Account' : 'My Account'}</span>
+                  <span>
+                    {user
+                      ? user.fullName.split(' ')[0] ||
+                        (user.phone ? user.phone.replace(/^\+91/, '') : 'My Account')
+                      : 'My Account'}
+                  </span>
                   <ChevronDown className="h-3 w-3" />
                 </div>
               </div>

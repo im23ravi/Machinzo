@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { ShoppingBag, Trash2, X } from 'lucide-react';
-import { auth, authFetch, logOut, setInMemoryAdminToken, signInWithGoogle } from './lib/firebase.ts';
+import {
+  auth,
+  authFetch,
+  getInMemoryUserToken,
+  logOut,
+  setInMemoryAdminToken,
+  setInMemoryUserToken,
+  signInWithGoogle,
+} from './lib/firebase.ts';
 import type {
   Banner,
   Brand,
@@ -20,6 +28,7 @@ import { formatINR } from './utils/format.ts';
 import { Header } from './components/Header.tsx';
 import { Footer } from './components/Footer.tsx';
 import { DocumentModal } from './components/DocumentModal.tsx';
+import { OtpLoginModal } from './components/OtpLoginModal.tsx';
 import { HomePage } from './pages/HomePage.tsx';
 import { CatalogPage } from './pages/CatalogPage.tsx';
 import { ProductDetailPage } from './pages/ProductDetailPage.tsx';
@@ -34,8 +43,8 @@ const DEFAULT_SETTINGS: SiteSettings = {
   legalName: 'Machinzo Industrial Equipment (Demo Store)',
   gstin: '09AMYPY1484G2Z1',
   supportEmail: 'support@machinzo.example',
-  supportPhone: '+91 73552 87418',
-  whatsappNumber: '917355287418',
+  supportPhone: '+91 98893 77305',
+  whatsappNumber: '919889377305',
   warehouseAddress: '166 B, E-2, KVS, Dada Nagar, Kanpur, Uttar Pradesh, 208022',
   codEnabled: true,
   codMaxOrderInr: 75000,
@@ -84,6 +93,7 @@ export default function App() {
   const [compareIds, setCompareIds] = useState<number[]>([]);
 
   const [cartDrawerOpen, setCartDrawerOpen] = useState(false);
+  const [otpModalOpen, setOtpModalOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState('');
   const [docModal, setDocModal] = useState<{
     type: 'invoice' | 'packing_slip' | 'shipping_label' | 'quotation';
@@ -129,11 +139,16 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  // Firebase Auth listener
+  // Firebase Auth listener (ignored when signed in via Mobile OTP token)
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       if (!fbUser) {
-        setUser(null);
+        if (!getInMemoryUserToken()) {
+          setUser(null);
+        }
+        return;
+      }
+      if (getInMemoryUserToken()) {
         return;
       }
       try {
@@ -210,8 +225,26 @@ export default function App() {
     }
   };
 
-  const handleSignIn = async () => {
+  const handleOpenSignIn = () => {
+    setOtpModalOpen(true);
+  };
+
+  const handleOtpAuthenticated = (token: string, loggedInUser: UserProfile, isNewUser: boolean) => {
+    setInMemoryUserToken(token);
+    setUser(loggedInUser);
+    if (Array.isArray(loggedInUser.wishlist) && loggedInUser.wishlist.length > 0) {
+      setWishlistIds(loggedInUser.wishlist);
+    }
+    showToast(
+      isNewUser
+        ? 'Mobile verified! Add your Email ID in Profile for GST invoices.'
+        : 'Signed in via Mobile OTP.',
+    );
+  };
+
+  const handleGoogleSignIn = async () => {
     try {
+      setInMemoryUserToken(null);
       await signInWithGoogle();
       showToast('Signed in successfully.');
     } catch (err) {
@@ -223,6 +256,7 @@ export default function App() {
   const handleSignOut = async () => {
     await logOut();
     setInMemoryAdminToken(null);
+    setInMemoryUserToken(null);
     setUser(null);
     showToast('Signed out.');
     navigate({ name: 'home' });
@@ -356,7 +390,7 @@ export default function App() {
         activeCategorySlug={route.name === 'catalog' ? route.categorySlug : undefined}
         onNavigate={navigate}
         onOpenCartDrawer={() => setCartDrawerOpen(true)}
-        onSignIn={handleSignIn}
+        onSignIn={handleOpenSignIn}
       />
 
       {toastMsg && (
@@ -435,7 +469,7 @@ export default function App() {
             onRemoveItem={removeFromCart}
             onClearCart={() => setCart([])}
             onNavigate={navigate}
-            onSignIn={handleSignIn}
+            onSignIn={handleOpenSignIn}
             onOpenInvoice={(order) => setDocModal({ type: 'invoice', order })}
           />
         )}
@@ -467,7 +501,7 @@ export default function App() {
             wishlistIds={wishlistIds}
             recentlyViewedIds={recentIds}
             compareIds={compareIds}
-            onSignIn={handleSignIn}
+            onSignIn={handleOpenSignIn}
             onSignOut={handleSignOut}
             onNavigate={navigate}
             onOpenInvoice={(order) => setDocModal({ type: 'invoice', order })}
@@ -495,7 +529,7 @@ export default function App() {
           <AdminPage
             onOpenDoc={(type, order, quotation) => setDocModal({ type, order, quotation })}
             onRefreshStorefront={fetchBootstrap}
-            onSignInGoogle={handleSignIn}
+            onSignInGoogle={handleGoogleSignIn}
           />
         )}
       </main>
@@ -588,6 +622,14 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Mobile Number SMS OTP Login Modal */}
+      <OtpLoginModal
+        open={otpModalOpen}
+        onClose={() => setOtpModalOpen(false)}
+        onAuthenticated={handleOtpAuthenticated}
+        onGoogleSignIn={handleGoogleSignIn}
+      />
 
       {/* Printable GST Tax Invoice / Packing Slip / Shipping Label / B2B Quotation */}
       {docModal && (

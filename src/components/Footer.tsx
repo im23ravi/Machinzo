@@ -34,7 +34,7 @@ export function Footer({ categories, settings, onNavigate }: FooterProps) {
     }
   };
 
-  const whatsappDigits = (settings.whatsappNumber || '917355287418').replace(/\D/g, '');
+  const whatsappDigits = (settings.whatsappNumber || '919889377305').replace(/\D/g, '');
   const whatsappUrl = `https://wa.me/${whatsappDigits}?text=${encodeURIComponent(
     'Hello MACHINZO team, I need assistance with industrial machinery.',
   )}`;
